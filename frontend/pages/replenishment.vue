@@ -75,7 +75,7 @@ async function createDrafts() {
     }
 }
 function productLink(row: ReplenishmentRow) {
-    return `/${row.parent_id ? 'variants' : 'products'}/${row.id}`
+    return `/products/${row.id}`
 }
 onBeforeUnmount(() => dialog.value?.close())
 useHead({ title: 'Replenishment · Brickventory' })
@@ -100,13 +100,13 @@ useHead({ title: 'Replenishment · Brickventory' })
             currency. Draft creation does not receive stock or send emails.
         </p>
         <section v-if="created.length" class="panel detail-section" role="status">
-            <h2>{{ created.length }} draft purchase {{ created.length === 1 ? 'order' : 'orders' }} created</h2>
+            <h2>{{ created.length }} purchase {{ created.length === 1 ? 'order' : 'orders' }} created</h2>
             <div v-for="order in created" :key="order.id" class="history-row">
                 <NuxtLink :to="`/purchase-orders/${order.id}`">{{ order.number }}</NuxtLink><span
                     >{{ order.total }} {{ order.details?.currency }}</span
-                ><span class="badge">Draft</span>
+                ><span class="badge">Pending receipt</span>
             </div>
-            <p>Review each draft before sending it to the supplier.</p>
+            <p>Orders are pending receipt. Emailing them to the vendor is optional.</p>
         </section>
         <section class="panel">
             <form class="filters" @submit.prevent="applyFilters">
@@ -174,7 +174,7 @@ useHead({ title: 'Replenishment · Brickventory' })
                                 <small v-if="row.blocked_reason">{{ row.blocked_reason }}</small><NuxtLink
                                     class="dashboard-subline"
                                     :to="`${productLink(row)}#suppliers`"
-                                    >{{ row.has_variants ? 'Review variants' : 'Manage suppliers' }}</NuxtLink
+                                    >Manage suppliers</NuxtLink
                                 >
                             </td>
                         </tr>
@@ -201,9 +201,10 @@ useHead({ title: 'Replenishment · Brickventory' })
             @cancel.prevent="!busy && dialog?.close()"
         >
             <form @submit.prevent="createDrafts">
-                <h2 id="replenishment-review-title">Review draft purchase orders</h2>
+                <h2 id="replenishment-review-title">Review purchase orders</h2>
                 <p>
-                    One draft is created per supplier and currency. Confirm quantities and unit costs before continuing.
+                    One purchase order is created per supplier and currency. Confirm quantities and unit costs before
+                    continuing.
                 </p>
                 <div class="table-viewport">
                     <table>
@@ -228,12 +229,12 @@ useHead({ title: 'Replenishment · Brickventory' })
                 <p v-if="error" class="error" role="alert">{{ error }}</p>
                 <p class="muted">
                     If quantities or purchasing terms changed, you'll be asked to refresh and review again. Retrying
-                    this request cannot create duplicate drafts.
+                    this request cannot create duplicate purchase orders.
                 </p>
                 <footer class="form-footer">
                     <button type="button" :disabled="busy" @click="dialog?.close()">Back</button
                     ><button class="primary" :disabled="busy">
-                        {{ busy ? 'Creating drafts…' : 'Create draft purchase orders' }}
+                        {{ busy ? 'Creating purchase orders…' : 'Create purchase orders' }}
                     </button>
                 </footer>
             </form>

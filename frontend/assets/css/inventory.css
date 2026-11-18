@@ -1296,3 +1296,289 @@ textarea::placeholder {
     color: hsl(var(--text-tertiary));
     opacity: 1;
 }
+.vendor-lookup {
+    position: relative;
+}
+.vendor-options {
+    position: absolute;
+    top: calc(100% + 5px);
+    left: 0;
+    right: 0;
+    z-index: 40;
+    padding: 6px;
+    border: 1px solid hsl(var(--control-border));
+    border-radius: 12px;
+    background: hsl(var(--surface-raised));
+    box-shadow: var(--ds-shadow-lg);
+}
+.vendor-options [role='listbox'] {
+    max-height: 230px;
+    overflow-y: auto;
+}
+.vendor-options [role='option'] {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.vendor-options [role='option']:hover,
+.vendor-options .highlighted {
+    background: hsl(var(--status-info-soft));
+}
+.vendor-options [aria-selected='true'] {
+    font-weight: 700;
+}
+.vendor-options p {
+    margin: 8px;
+    font-size: 12px;
+}
+.vendor-create {
+    width: 100%;
+    justify-content: flex-start;
+    margin-top: 6px;
+    border-color: transparent;
+    border-top-color: hsl(var(--border-subtle));
+    border-radius: 0 0 8px 8px;
+}
+.vendor-drawer {
+    margin: 0 0 0 auto;
+    height: 100dvh;
+    max-height: 100dvh;
+    width: min(440px, 100vw);
+    border-radius: 18px 0 0 18px;
+    border-width: 0 0 0 1px;
+    padding: 28px;
+}
+
+.badge.pending_receipt,
+.badge.partially_received {
+    color: hsl(var(--status-warning));
+    background: hsl(var(--status-warning-soft));
+}
+.badge.closed {
+    color: hsl(var(--text-secondary));
+    background: hsl(var(--surface-overlay));
+}
+.purchase-order-page > .page-header {
+    background: hsl(var(--surface-raised));
+    border: 1px solid hsl(var(--border-subtle));
+    border-radius: 12px;
+    padding: 22px 24px;
+}
+.purchase-order-page .editor {
+    border-radius: 12px;
+}
+.po-overview {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 24px;
+    align-items: start;
+}
+.po-overview > * {
+    min-width: 0;
+}
+.po-total {
+    background: hsl(var(--surface-overlay));
+    border: 1px solid hsl(var(--border-subtle));
+    border-radius: 10px;
+    padding: 20px;
+}
+.po-total .form-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+}
+.po-total dl {
+    margin: 0;
+}
+.po-total dl > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid hsl(var(--border-subtle));
+}
+.po-total dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.po-total dl > div:last-child {
+    font-size: 18px;
+    font-weight: 700;
+    border: 0;
+}
+.po-items {
+    margin-top: 24px;
+}
+.po-item-table {
+    white-space: normal;
+    min-width: 850px;
+}
+.po-item-table td {
+    vertical-align: top;
+}
+.po-item-table input {
+    min-width: 85px;
+}
+.po-product {
+    min-width: 230px;
+}
+.po-name {
+    min-width: 180px;
+}
+.po-name small {
+    display: block;
+    margin-top: 6px;
+}
+.po-additional {
+    border-top: 1px solid hsl(var(--border-subtle));
+    margin-top: 24px;
+    padding-top: 12px;
+}
+.po-memo {
+    white-space: pre-wrap;
+    margin-top: 24px;
+}
+@media (max-width: 1000px) {
+    .po-overview {
+        grid-template-columns: 1fr;
+    }
+    .po-overview .po-total {
+        max-width: none;
+    }
+}
+.po-items button[aria-pressed='true'] {
+    background: hsl(var(--status-info-soft));
+    border-color: hsl(var(--control-border));
+    font-weight: 700;
+}
+.purchase-order-page .po-overview h2 {
+    background: hsl(var(--status-info-soft));
+    color: hsl(var(--text-primary));
+    border-radius: 6px;
+    padding: 9px 12px;
+    margin-bottom: 18px;
+}
+.purchase-order-page .field > label {
+    display: block;
+}
+.purchase-order-page .field > label > span {
+    margin-left: 4px;
+}
+
+.po-entry-help {
+    font-size: 12px;
+    max-width: 80ch;
+}
+.po-item-table {
+    min-width: 700px;
+    width: 100%;
+}
+.po-item-table .po-product {
+    position: relative;
+    min-width: 260px;
+    width: 44%;
+    padding-right: 42px;
+}
+.po-item-name {
+    display: block;
+    margin-top: 5px;
+    color: hsl(var(--text-secondary));
+}
+.po-item-table .po-remove-line {
+    position: absolute;
+    top: 14px;
+    right: 8px;
+    padding: 3px 7px;
+    min-height: 28px;
+}
+.po-item-table .po-line-amount,
+.po-item-table .po-vendor-sku {
+    padding-top: 24px;
+    font-variant-numeric: tabular-nums;
+}
+.po-entry-row {
+    background: hsl(var(--surface-overlay));
+}
+.po-item-options {
+    position: fixed;
+    z-index: 1000;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 6px;
+    border: 1px solid hsl(var(--control-border));
+    border-radius: 8px;
+    background: hsl(var(--surface-raised));
+    color: hsl(var(--text-primary));
+    box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+}
+.po-item-options [role='option'] {
+    display: grid;
+    justify-content: stretch;
+    gap: 3px;
+    width: 100%;
+    text-align: left;
+    border: 1px solid transparent;
+    background: transparent;
+    color: hsl(var(--text-primary));
+}
+.po-item-options [role='option'].highlighted,
+.po-item-options [role='option']:hover {
+    background: hsl(var(--status-info-soft));
+    border-color: hsl(var(--control-border));
+}
+.po-item-options p {
+    margin: 8px;
+    font-size: 13px;
+}
+.po-item-options [role='option'] small {
+    color: hsl(var(--text-secondary));
+}
+
+.po-paste-dialog {
+    width: min(1140px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+}
+.po-paste-dialog textarea {
+    width: 100%;
+    font-family: ui-monospace, monospace;
+    white-space: pre;
+}
+.po-paste-dialog .table-viewport {
+    max-height: 50vh;
+}
+.po-paste-table {
+    min-width: 900px;
+    white-space: normal;
+}
+.po-paste-table td {
+    vertical-align: top;
+}
+.po-paste-table td:nth-child(2) {
+    min-width: 230px;
+}
+.po-paste-table td:nth-child(3),
+.po-paste-table td:nth-child(4) {
+    min-width: 100px;
+}
+.po-paste-table small {
+    display: block;
+    margin-top: 4px;
+}
+.po-paste-table td:nth-child(6) {
+    min-width: 200px;
+}
+.po-paste-invalid {
+    background: hsl(var(--status-warning-soft));
+}
+.po-paste-errors {
+    padding-left: 16px;
+    margin: 0;
+}
+.po-paste-dialog .form-footer {
+    flex-wrap: wrap;
+}

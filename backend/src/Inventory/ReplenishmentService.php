@@ -57,11 +57,14 @@ final class ReplenishmentService
         }
         $incoming = [];
         $reserved = [];
-        $documents = $db->fetchAllAssociative("SELECT kind, status, items FROM inv_document WHERE (kind = 'purchase-orders' AND status IN ('draft','sent','partial')) OR (kind = 'stock-transfers' AND status = 'prepared') ORDER BY id".$suffix);
+        $documents = $db->fetchAllAssociative("SELECT kind, status, items FROM inv_document WHERE (kind = 'purchase-orders' AND status IN ('pending_receipt','partially_received')) OR (kind = 'stock-transfers' AND status = 'prepared') ORDER BY id".$suffix);
         foreach ($documents as $document) {
             foreach (json_decode($document['items'], true, flags: JSON_THROW_ON_ERROR) as $line) {
                 $id = (int) ($line['product_variant_id'] ?? $line['product_id']);
                 if ('purchase-orders' === $document['kind']) {
+                    if (!empty($line['closed'])) {
+                        continue;
+                    }
                     $incoming[$id] = ($incoming[$id] ?? 0) + max(0, $line['quantity'] - $line['received_quantity']);
                 } else {
                     $reserved[$id] = ($reserved[$id] ?? 0) + $line['quantity'];
@@ -71,24 +74,14 @@ final class ReplenishmentService
         foreach ($db->fetchAllAssociative("SELECT t.product_id, t.quantity FROM inv_trace_balance t JOIN inv_product_serial s ON s.product_id = t.product_id AND s.serial_number = t.serial WHERE t.quantity > 0 AND s.status IN ('reserved', 'damaged')".$suffix) as $hold) {
             $reserved[(int) $hold['product_id']] = ($reserved[(int) $hold['product_id']] ?? 0) + (int) $hold['quantity'];
         }
-        $catalog = [];
-        $children = [];
-        foreach ($products as $product) {
-            $catalog[(int) $product['id']] = $product;
-            if (null !== $product['parent_id'] && $product['is_active']) {
-                $children[(int) $product['parent_id']][] = (int) $product['id'];
-            }
-        }
+        $catalog = array_column($products, null, 'id');
         $result = [];
         foreach ($catalog as $id => $product) {
-            if (!$product['is_active'] || (null !== $product['parent_id'] && !($catalog[(int) $product['parent_id']]['is_active'] ?? false))) {
+            if (!$product['is_active']) {
                 continue;
             }
             $details = json_decode($product['details'], true, flags: JSON_THROW_ON_ERROR);
-            if (null !== $product['parent_id'] && 0 === (int) $product['min_stock'] && !isset($details['reorder_point'])) {
-                continue;
-            }
-            $members = null === $product['parent_id'] ? [$id, ...($children[$id] ?? [])] : [$id];
+            $members = [$id];
             $onHand = $onOrder = $onReserve = 0;
             foreach ($members as $member) {
                 $onHand += $stock[$member] ?? 0;
@@ -105,9 +98,8 @@ final class ReplenishmentService
             }
             $link = $primary[$id] ?? null;
             $quantity = max(1, (int) ($details['reorder_quantity'] ?? 0) ?: $target - $projected, (int) ($link['minimum_order_quantity'] ?? 1));
-            $requiresVariant = null === $product['parent_id'] && !empty($children[$id]);
-            $reason = !$due ? 'Projected stock already covers the reorder point.' : ($requiresVariant ? 'Select a variant to purchase.' : (!$link ? 'Choose a primary supplier.' : (!$link['supplier_active'] ? 'Primary supplier is inactive.' : ($quantity > 1000000000 ? 'Suggested quantity exceeds the supported limit.' : null))));
-            $result[] = ['id' => $id, 'product_id' => null !== $product['parent_id'] ? (int) $product['parent_id'] : $id, 'product_variant_id' => null !== $product['parent_id'] ? $id : null, 'parent_id' => null !== $product['parent_id'] ? (int) $product['parent_id'] : null, 'name' => $product['name'], 'sku' => $product['sku'], 'stock' => $onHand, 'min_stock' => (int) $product['min_stock'], 'reorder_point' => $point, 'max_stock' => $target, 'reserved_quantity' => $onReserve, 'available_quantity' => $available, 'on_order_quantity' => $onOrder, 'projected_quantity' => $projected, 'needs_reorder' => $due, 'suggested_quantity' => $due ? $quantity : 0, 'supplier_id' => $link ? (int) $link['supplier_id'] : null, 'supplier' => $link['supplier_name'] ?? null, 'supplier_sku' => $link['supplier_sku'] ?? '', 'unit_cost' => $link['cost_price'] ?? $product['cost'], 'currency' => $link['currency'] ?? null, 'lead_time_days' => (int) ($link['lead_time_days'] ?? 0), 'has_variants' => $requiresVariant, 'can_create_draft' => null === $reason, 'blocked_reason' => $reason];
+            $reason = !$due ? 'Projected stock already covers the reorder point.' : (!$link ? 'Choose a primary supplier.' : (!$link['supplier_active'] ? 'Primary supplier is inactive.' : ($quantity > 1000000000 ? 'Suggested quantity exceeds the supported limit.' : null)));
+            $result[] = ['id' => $id, 'product_id' => $id, 'name' => $product['name'], 'sku' => $product['sku'], 'stock' => $onHand, 'min_stock' => (int) $product['min_stock'], 'reorder_point' => $point, 'max_stock' => $target, 'reserved_quantity' => $onReserve, 'available_quantity' => $available, 'on_order_quantity' => $onOrder, 'projected_quantity' => $projected, 'needs_reorder' => $due, 'suggested_quantity' => $due ? $quantity : 0, 'supplier_id' => $link ? (int) $link['supplier_id'] : null, 'supplier' => $link['supplier_name'] ?? null, 'supplier_sku' => $link['supplier_sku'] ?? '', 'unit_cost' => $link['cost_price'] ?? $product['cost'], 'currency' => $link['currency'] ?? null, 'lead_time_days' => (int) ($link['lead_time_days'] ?? 0), 'can_create_draft' => null === $reason, 'blocked_reason' => $reason];
         }
         foreach ($result as &$row) {
             $row['fingerprint'] = hash('sha256', json_encode([$row['id'], $row['supplier_id'], $row['suggested_quantity'], $row['unit_cost'], $row['currency'], $row['supplier_sku'], $row['can_create_draft']], JSON_THROW_ON_ERROR));
@@ -138,7 +130,16 @@ final class ReplenishmentService
                     throw new ConflictHttpException('Request ID was already used for different products.');
                 }
 
-                return $existing->result;
+                $result = $existing->result;
+                foreach ($result['purchase_orders'] as &$po) {
+                    unset($po['details']['approval_required'], $po['details']['approval_status'], $po['details']['approval_reason']);
+                    $po['status'] = match ($po['status']) {
+                        'draft', 'sent' => 'pending_receipt', 'partial' => 'partially_received', 'cancelled' => 'closed', default => $po['status'],
+                    };
+                }
+                unset($po);
+
+                return ProductIdentity::flatten($result);
             }
             $suggestions = array_column($this->suggestions(true), null, 'id');
             $groups = [];
@@ -152,7 +153,7 @@ final class ReplenishmentService
                 }
                 $key = $row['supplier_id'].':'.$row['currency'];
                 $groups[$key] ??= ['supplier_id' => $row['supplier_id'], 'currency' => $row['currency'], 'order_date' => (new \DateTimeImmutable())->format('Y-m-d'), 'notes' => 'Created from replenishment review.', 'items' => []];
-                $groups[$key]['items'][] = array_filter(['product_id' => $row['product_id'], 'product_variant_id' => $row['product_variant_id'], 'quantity' => $row['suggested_quantity'], 'unit_cost' => $row['unit_cost'], 'supplier_sku' => $row['supplier_sku']], static fn ($value) => null !== $value);
+                $groups[$key]['items'][] = array_filter(['product_id' => $row['product_id'], 'quantity' => $row['suggested_quantity'], 'unit_cost' => $row['unit_cost'], 'supplier_sku' => $row['supplier_sku']], static fn ($value) => null !== $value);
             }
             $orders = [];
             foreach ($groups as $group) {

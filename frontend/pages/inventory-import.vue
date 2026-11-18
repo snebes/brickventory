@@ -72,7 +72,7 @@ async function lookup() {
     error.value = ''
     try {
         const response = await api.request(`barcode-lookup/${encodeURIComponent(barcode.value.trim())}`)
-        await navigateTo(`/${response.data.parent_id ? 'variants' : 'products'}/${response.data.id}`)
+        await navigateTo(`/products/${response.data.id}`)
     } catch (cause) {
         error.value = errorMessage(cause)
     } finally {
@@ -123,7 +123,7 @@ useHead({ title: 'Inventory tools · Brickventory' })
             </form>
             <form class="panel detail-section" @submit.prevent="lookup">
                 <h2>Find by barcode</h2>
-                <p>Scan or enter a product or variant barcode.</p>
+                <p>Scan or enter a product barcode.</p>
                 <label>Barcode<input v-model="barcode" required autocomplete="off" /></label>
                 <footer class="form-footer"><button class="primary" :disabled="busy">Find product</button></footer>
             </form>

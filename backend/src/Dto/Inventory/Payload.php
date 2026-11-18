@@ -90,13 +90,10 @@ final readonly class Payload
         public ?int $category_id = null,
         public ?int $warehouse_id = null,
         public ?int $parent_id = null,
-        public ?array $options = null,
-        public ?array $attributes = null,
         public ?string $aisle = null,
         public ?string $shelf = null,
         public ?string $bin = null,
         public ?string $unit = null,
-        public ?int $product_variant_id = null,
         public ?string $amount = null,
         public ?string $reference = null,
         public ?string $method = null,
@@ -121,6 +118,8 @@ final readonly class Payload
         public ?int $reorder_point = null,
         public ?int $reorder_quantity = null,
         public ?int $max_stock = null,
+        #[Assert\Regex('/^[a-f0-9]{64}$/D')]
+        public ?string $edit_token = null,
     ) {
     }
 

@@ -7,9 +7,7 @@ const props = defineProps<{ resource: string }>()
 const selected = ref<number[]>([])
 const warehouse = useCookie<string>('inventory-warehouse', { sameSite: 'lax' })
 const warehouseScoped = computed(() =>
-    ['products', 'variants', 'locations', 'stock-balances', 'stock-movements', 'trace-balances'].includes(
-        props.resource,
-    ),
+    ['products', 'locations', 'stock-balances', 'stock-movements', 'trace-balances'].includes(props.resource),
 )
 watch(warehouse, () => {
     if (warehouseScoped.value) apply()
@@ -128,7 +126,7 @@ function clear() {
                         <option value="">All statuses</option>
                         <option v-for="value in config.statuses" :key="value" :value="value">{{ value }}</option>
                     </select></label
-                ><label v-if="['products', 'variants', 'customers', 'suppliers'].includes(resource)"
+                ><label v-if="['products', 'customers'].includes(resource)"
                     >Visibility<select v-model="active">
                         <option value="">All records</option>
                         <option value="true">Active</option>
@@ -141,7 +139,7 @@ function clear() {
                         <option value="id">Newest record</option>
                         <option value="created_at">Created date</option>
                         <option v-if="config.fields.some((field) => field.key === 'name')" value="name">Name</option>
-                        <option v-if="['products', 'variants'].includes(resource)" value="sku">SKU</option>
+                        <option v-if="resource === 'products'" value="sku">SKU</option>
                     </select></label
                 ><label
                     >Direction<select v-model="direction">

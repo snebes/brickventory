@@ -13,36 +13,25 @@ describe('Symfony inventory form contracts', () => {
             cost: '0.00',
             min_stock: '3',
             category_id: '2',
-            options: '{"color":["red"]}',
         }
         expect(formPayload(fields, values)).toMatchObject({
             price: '0.10',
             min_stock: 3,
             category_id: 2,
             is_active: true,
-            options: { color: ['red'] },
         })
         expect(formPayload(fields, values)).not.toHaveProperty('stock')
     })
-    it('rejects fractional quantities and invalid JSON before submitting', () => {
+    it('rejects fractional quantities before submitting', () => {
         expect(() => linePayload('orders', [{ product_id: 1, quantity: 1.5, unit_price: '1.00' }])).toThrow(
             'whole-number',
         )
-        expect(() =>
-            formPayload(inventoryResources.variants!.fields, {
-                name: 'Red',
-                sku: 'RED',
-                parent_id: 1,
-                attributes: '{',
-            }),
-        ).toThrow('valid JSON')
     })
     it('uses purchase unit_cost and omits sale discount fields from receipts', () => {
         expect(
             linePayload('purchase-orders', [
                 {
                     product_id: '1',
-                    product_variant_id: '2',
                     quantity: 5,
                     unit_price: '0.75',
                     tax: '5',
@@ -54,13 +43,29 @@ describe('Symfony inventory form contracts', () => {
         ).toEqual([
             {
                 product_id: 1,
-                product_variant_id: 2,
                 quantity: 5,
                 unit_cost: '0.75',
                 supplier_sku: 'SUP',
                 serials: ['A', 'B'],
             },
         ])
+    })
+    it('preserves purchase-order line IDs only when editing', () => {
+        const lines = [{ id: 7, product_id: 1, quantity: 5, received_quantity: 2, unit_price: '0.75' }]
+        expect(linePayload('purchase-orders', lines, true)[0]).toEqual({
+            id: 7,
+            product_id: 1,
+            quantity: 5,
+            unit_cost: '0.75',
+            supplier_sku: '',
+            batch: '',
+            serials: [],
+            expires_at: null,
+        })
+        expect(linePayload('purchase-orders', lines)[0]).not.toHaveProperty('id')
+        expect(canEdit('purchase-orders', { id: 1, status: 'partially_received' })).toBe(true)
+        expect(canEdit('purchase-orders', { id: 1, status: 'received' })).toBe(false)
+        expect(canEdit('purchase-orders', { id: 1, status: 'closed' })).toBe(false)
     })
     it('counts absolute quantities including zero without sending financial fields', () => {
         expect(linePayload('stock-audits', [{ product_id: 1, quantity: 0, unit_price: '5.00', tax: '2.00' }])).toEqual([
@@ -83,7 +88,7 @@ describe('Symfony inventory form contracts', () => {
         ).toEqual([{ product_id: 1, quantity: 2, batch: 'B', serials: ['A', 'B'], expires_at: '2030-01-01' }])
     })
     it('does not offer receipt or line edits on completed documents', () => {
-        expect(workflowActions('purchase-orders', { id: 1, status: 'received' })).toEqual([])
+        expect(workflowActions('purchase-orders', { id: 1, status: 'received' })).toEqual(['close'])
         expect(canEdit('orders', { id: 1, status: 'shipped' })).toBe(false)
         expect(canEdit('stock-audits', { id: 1, status: 'draft' })).toBe(false)
     })

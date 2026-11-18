@@ -33,7 +33,7 @@ final class Fulfillment
                 if ('' !== $search && !str_contains(strtolower($row['order_number'].' '.$row['customer'].' '.$row['tracking_number'].' '.$row['carrier']), strtolower($search))) {
                     continue;
                 }
-                $rows[] = $row;
+                $rows[] = ProductIdentity::flatten($row);
             }
         }
 
@@ -54,7 +54,7 @@ final class Fulfillment
             }
             $d->details['shipments'][$shipmentId - 1] = array_replace($d->details['shipments'][$shipmentId - 1], $data);
 
-            return $d->details['shipments'][$shipmentId - 1];
+            return ProductIdentity::flatten($d->details['shipments'][$shipmentId - 1]);
         });
     }
 

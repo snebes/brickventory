@@ -8,9 +8,7 @@ const priced = computed(() => ['orders', 'purchase-orders'].includes(props.resou
 function change(index: number, key: string, value: any) {
     emit(
         'update:modelValue',
-        props.modelValue.map((line, i) =>
-            i === index ? { ...line, [key]: value, ...(key === 'product_id' ? { product_variant_id: '' } : {}) } : line,
-        ),
+        props.modelValue.map((line, i) => (i === index ? { ...line, [key]: value } : line)),
     )
 }
 async function pick(index: number, key: string, value: number | '') {
@@ -18,7 +16,7 @@ async function pick(index: number, key: string, value: number | '') {
     if (!value || !priced.value) return
     const previousPrice = props.modelValue[index]?.unit_price
     try {
-        const row = (await api.get(key === 'product_variant_id' ? 'variants' : 'products', value)).data
+        const row = (await api.get('products', value)).data
         if (props.modelValue[index]?.[key] === value && props.modelValue[index]?.unit_price === previousPrice)
             change(index, 'unit_price', String(props.resource === 'purchase-orders' ? row.cost : row.price))
     } catch {
@@ -67,17 +65,6 @@ function add() {
                         :model-value="line.product_id"
                         required
                         @update:model-value="pick(index, 'product_id', $event)"
-                    />
-                </div>
-                <div class="field">
-                    <label :for="`variant-${index}`">Variant</label
-                    ><InventorySelect
-                        :id="`variant-${index}`"
-                        resource="variants"
-                        :model-value="line.product_variant_id"
-                        :filters="{ parent_id: line.product_id || undefined }"
-                        :disabled="!line.product_id"
-                        @update:model-value="pick(index, 'product_variant_id', $event)"
                     />
                 </div>
                 <div class="field">

@@ -24,15 +24,11 @@ describe('dashboard contracts', () => {
         expect(query.get('quantity')).toBe('3')
         expect(query.get('currency')).toBe('EUR')
         expect(query.get('unit_cost')).toBe('0.75')
-        expect(
-            new URL(
-                reorderLink({ id: 1, stock: 0, min_stock: 1, has_variants: true } as DashboardProduct),
-                'http://localhost',
-            ).searchParams.get('variant_required'),
-        ).toBe('1')
     })
     it('permits only the read dashboard path through the existing resource proxy', () => {
         expect(inventoryProxyPath('dashboard')).toBe('dashboard')
+        expect(inventoryProxyPath('variants')).toBeNull()
+        expect(inventoryProxyPath('products/1/variants')).toBeNull()
         expect(inventoryProxyPath('dashboard/../products')).toBeNull()
         expect(money('1.25', 'USD')).toBe('$1.25')
         expect(money('1.25', 'EUR')).toBe('€1.25')

@@ -3,7 +3,6 @@ export interface SupplierLink {
     product_id: number
     product_name: string
     product_sku: string
-    parent_id: number | null
     supplier_id: number
     supplier_name: string
     supplier_active: boolean
@@ -17,8 +16,6 @@ export interface SupplierLink {
 export interface ReplenishmentRow {
     id: number
     product_id: number
-    product_variant_id: number | null
-    parent_id: number | null
     name: string
     sku: string
     stock: number
@@ -36,7 +33,6 @@ export interface ReplenishmentRow {
     unit_cost: string
     currency: string | null
     lead_time_days: number
-    has_variants: boolean
     can_create_draft: boolean
     blocked_reason: string | null
     fingerprint: string

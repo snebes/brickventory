@@ -161,8 +161,8 @@ final class StockCounts
             $balances = $this->em->getRepository(Balance::class)->findAll();
             $scope = $s->details['scope_type'];
             $scopeId = $s->details['scope_id'];
-            $balances = array_filter($balances, static fn ($b) => $b->product->isActive && (!$b->product->parent || $b->product->parent->isActive) && match ($scope) {
-                'location' => $b->location->id === $scopeId, 'warehouse' => $b->location->warehouse?->id === $scopeId, 'category' => ($b->product->category?->id ?? $b->product->parent?->category?->id) === $scopeId, default => true,
+            $balances = array_filter($balances, static fn ($b) => $b->product->isActive && match ($scope) {
+                'location' => $b->location->id === $scopeId, 'warehouse' => $b->location->warehouse?->id === $scopeId, 'category' => $b->product->category?->id === $scopeId, default => true,
             });
             usort($balances, static fn ($a, $b) => ($last[$a->product->id.':'.$a->location->id] ?? 0) <=> ($last[$b->product->id.':'.$b->location->id] ?? 0) ?: $a->id <=> $b->id);
             $groups = [];
@@ -179,10 +179,7 @@ final class StockCounts
                     if ($remaining-- <= 0) {
                         break;
                     }
-                    $line = ['product_id' => $p->parent?->id ?? $p->id, 'quantity' => 0];
-                    if ($p->parent) {
-                        $line['product_variant_id'] = $p->id;
-                    }
+                    $line = ['product_id' => $p->id, 'quantity' => 0];
                     if ('batch' === $mode) {
                         $line['batch'] = $batch;
                     }

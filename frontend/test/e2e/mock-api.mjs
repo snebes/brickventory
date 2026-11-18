@@ -1,4 +1,10 @@
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
+function poToken(record) {
+    return createHash('sha256')
+        .update(JSON.stringify([record.supplier_id, record.status, record.items, record.details]))
+        .digest('hex')
+}
 const token = 'frontend-test-token'
 let records, requests, supplierLinks, reorderBatches, serialRegistry, warehouseLevels
 function reset() {
@@ -6,7 +12,6 @@ function reset() {
     records = Object.fromEntries(
         [
             'products',
-            'variants',
             'customers',
             'suppliers',
             'locations',
@@ -33,20 +38,8 @@ function reset() {
             stock: 10,
             min_stock: 3,
             is_active: true,
-            details: { options: { color: ['blue'] } },
+            details: {},
             created_at: now,
-        },
-    ]
-    records.variants = [
-        {
-            id: 2,
-            parent_id: 1,
-            sku: 'BRICK-BLUE',
-            name: 'Blue brick',
-            stock: 5,
-            price: '1.25',
-            details: { attributes: { color: 'blue' } },
-            is_active: true,
         },
     ]
     records.customers = [
@@ -73,6 +66,10 @@ reset()
 createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1:4318')
     const json = (status, body) => {
+        if (/^\/api\/v1\/vendors(?:\/\d+)?$/.test(url.pathname) && body.data) {
+            const view = (row) => ({ id: row.id, name: row.name })
+            body = { ...body, data: Array.isArray(body.data) ? body.data.map(view) : view(body.data) }
+        }
         res.writeHead(status, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify(body))
     }
@@ -97,7 +94,8 @@ createServer(async (req, res) => {
         authorization: req.headers.authorization,
         cookie: req.headers.cookie,
     })
-    const [resource, id, action] = url.pathname.replace('/api/v1/', '').split('/')
+    const [requestedResource, id, action] = url.pathname.replace('/api/v1/', '').split('/')
+    const resource = requestedResource === 'vendors' ? 'suppliers' : requestedResource
     if (resource === 'product-imports') {
         if (req.method === 'POST' && !id) {
             const job = {
@@ -122,6 +120,93 @@ createServer(async (req, res) => {
         }
         if (req.method === 'GET')
             return json(200, { data: records[resource], meta: { total: records[resource].length } })
+    }
+    if (resource === 'purchase-orders' && id === 'items' && action === 'validate' && req.method === 'POST') {
+        const supplier = Number(body.supplier_id || 0),
+            currency = body.currency || 'USD'
+        const candidates = records.products
+            .filter((p) => p.is_active !== false)
+            .map((p) => {
+                const link = supplierLinks.find((l) => l.product_id === p.id && l.supplier_id === supplier)
+                return {
+                    id: p.id,
+                    sku: p.sku,
+                    name: p.name,
+                    supplier_sku: link?.supplier_sku || '',
+                    is_active: true,
+                    default_rate:
+                        link?.currency === currency && link?.cost_price != null ? link.cost_price : p.cost || '0.00',
+                    rate_source: link?.currency === currency ? 'vendor' : 'item',
+                }
+            })
+        const data = body.rows.map((row) => {
+            const code = row.item.trim().toLowerCase()
+            const matches = candidates.filter(
+                (p) => p.sku.toLowerCase() === code || (p.supplier_sku && p.supplier_sku.toLowerCase() === code),
+            )
+            const errors = {}
+            let item = null
+            if (!matches.length) errors.item = "No active item matches this SKU or the selected vendor's SKU."
+            else if (row.product_id) {
+                item = matches.find((p) => p.id === row.product_id) || null
+                if (!item) errors.item = 'The selected item does not match this identifier. Choose the item again.'
+            } else if (matches.length > 1)
+                errors.item = 'More than one item matches. Choose the intended item from the dropdown.'
+            else item = matches[0]
+            const quantity =
+                /^\d{1,10}$/.test(row.quantity.trim()) && Number(row.quantity) > 0 && Number(row.quantity) <= 1000000000
+                    ? Number(row.quantity)
+                    : null
+            const rate = /^\d{1,10}(?:\.\d{1,2})?$/.test(row.rate.trim()) ? Number(row.rate).toFixed(2) : null
+            if (quantity == null) errors.quantity = 'Enter a whole-number quantity from 1 to 1000000000.'
+            if (rate == null) errors.rate = 'Enter a non-negative rate with at most two decimal places.'
+            return { valid: Object.keys(errors).length === 0, item, quantity, rate, errors }
+        })
+        return json(200, { data, valid: data.every((row) => row.valid) })
+    }
+    if (resource === 'purchase-orders' && id === 'items' && req.method === 'GET') {
+        const supplier = Number(url.searchParams.get('supplier_id') || 0)
+        const currency = url.searchParams.get('currency') || 'USD'
+        const ids = url.searchParams.get('ids')?.split(',').map(Number)
+        const search = (url.searchParams.get('search') || '').toLowerCase()
+        const page = Number(url.searchParams.get('page') || 1)
+        const limit = ids ? 500 : Number(url.searchParams.get('per_page') || 20)
+        const rows = records.products
+            .filter((p) => (ids ? ids.includes(p.id) : p.is_active))
+            .map((p) => {
+                const link = supplierLinks.find((l) => l.product_id === p.id && l.supplier_id === supplier)
+                const vendorRate = link?.currency === currency && link?.cost_price != null
+                return {
+                    id: p.id,
+                    sku: p.sku,
+                    name: p.name,
+                    supplier_sku: link?.supplier_sku || '',
+                    is_active: p.is_active,
+                    default_rate: vendorRate ? link.cost_price : p.cost || '0.00',
+                    rate_source: vendorRate ? 'vendor' : 'item',
+                }
+            })
+            .filter((p) => `${p.sku} ${p.name} ${p.supplier_sku}`.toLowerCase().includes(search))
+            .sort((a, b) => a.sku.localeCompare(b.sku))
+        return json(200, {
+            data: rows.slice((page - 1) * limit, page * limit),
+            meta: { total: rows.length, current_page: page, per_page: limit },
+        })
+    }
+    if (resource === 'purchase-orders' && id === 'preview') {
+        const subtotal = (body.items || []).reduce(
+            (sum, l) => sum + Number(l.unit_cost || l.unit_price || 0) * l.quantity,
+            0,
+        )
+        return json(200, {
+            data: {
+                line_amounts: body.items.map((l) => (Number(l.unit_cost || l.unit_price || 0) * l.quantity).toFixed(2)),
+                subtotal: subtotal.toFixed(2),
+                tax: body.tax || '0.00',
+                shipping: body.shipping || '0.00',
+                total: (subtotal + Number(body.tax || 0) + Number(body.shipping || 0)).toFixed(2),
+            },
+        })
     }
     if (resource === 'products' && action === 'duplicate') {
         const source = records.products.find((r) => r.id === Number(id))
@@ -265,7 +350,7 @@ createServer(async (req, res) => {
             )
             return json(200, { data: rows, meta: { total: rows.length, current_page: 1, per_page: 20 } })
         }
-        const product = [...records.products, ...records.variants].find((row) => row.id === Number(id))
+        const product = records.products.find((row) => row.id === Number(id))
         if (req.method === 'DELETE') {
             supplierLinks = supplierLinks.filter((link) => link.id !== linkId)
             res.writeHead(204)
@@ -279,7 +364,6 @@ createServer(async (req, res) => {
                       product_id: Number(id),
                       product_name: product.name,
                       product_sku: product.sku,
-                      parent_id: product.parent_id || null,
                       is_primary: !supplierLinks.some((row) => row.product_id === Number(id)),
                       supplier_active: true,
                   }
@@ -302,8 +386,6 @@ createServer(async (req, res) => {
                           {
                               id: 1,
                               product_id: 1,
-                              product_variant_id: null,
-                              parent_id: null,
                               name: 'Red brick',
                               sku: 'BRICK-RED',
                               stock: 2,
@@ -321,7 +403,6 @@ createServer(async (req, res) => {
                               unit_cost: primary?.cost_price || '0.50',
                               currency: primary?.currency || 'USD',
                               lead_time_days: 0,
-                              has_variants: false,
                               can_create_draft: Boolean(primary),
                               blocked_reason: primary ? null : 'Choose a primary supplier.',
                               fingerprint: 'a'.repeat(64),
@@ -336,7 +417,7 @@ createServer(async (req, res) => {
             const order = {
                 id: 1,
                 number: 'PO-REORDER-1',
-                status: 'draft',
+                status: 'pending_receipt',
                 supplier_id: primary.supplier_id,
                 total: '1.50',
                 details: { currency: primary.currency },
@@ -356,7 +437,6 @@ createServer(async (req, res) => {
             total_value: '2.50',
             cost_value: '1.00',
             category: 'Bricks',
-            has_variants: false,
         }
         return json(200, {
             data: {
@@ -411,16 +491,17 @@ createServer(async (req, res) => {
     }
     if (id === 'import-csv') return json(200, { data: records.products })
     if (id && action === 'attachments') return json(200, { data: [] })
-    if (id && ['orders', 'price-history', 'variants'].includes(action))
+    if (id && ['orders', 'price-history'].includes(action))
         return json(200, {
-            data: action === 'variants' ? records.variants : [],
-            meta: { total: action === 'variants' ? 1 : 0, current_page: 1, per_page: 10 },
+            data: [],
+            meta: { total: 0, current_page: 1, per_page: 10 },
         })
     if (id && ['invoice', 'document'].includes(action)) {
         res.writeHead(200, { 'Content-Type': 'application/pdf' })
         return res.end('%PDF-1.4\nfixture')
     }
     if (req.method === 'GET') {
+        if (resource === 'purchase-orders') for (const row of records[resource]) row.edit_token = poToken(row)
         if (id)
             return records[resource].some((row) => row.id === Number(id))
                 ? json(200, { data: records[resource].find((row) => row.id === Number(id)) })
@@ -450,8 +531,14 @@ createServer(async (req, res) => {
             ...line,
             id: index + 1,
             unit_price: line.unit_cost || line.unit_price || '1.25',
+            sku: records.products.find((p) => p.id === line.product_id)?.sku,
+            name: records.products.find((p) => p.id === line.product_id)?.name,
+            line_amount: (Number(line.unit_cost || line.unit_price || '1.25') * line.quantity).toFixed(2),
             received_quantity: 0,
             shipped_quantity: 0,
+            batch: line.batch || '',
+            serials: line.serials || [],
+            expires_at: line.expires_at || null,
         }))
         const record = {
             ...body,
@@ -459,20 +546,65 @@ createServer(async (req, res) => {
             ...(doc
                 ? {
                       number: `${resource.toUpperCase()}-${nextId}`,
-                      status: resource === 'orders' ? 'pending' : resource === 'order-returns' ? 'requested' : 'draft',
-                      total: '2.50',
+                      status:
+                          resource === 'orders'
+                              ? 'pending'
+                              : resource === 'order-returns'
+                                ? 'requested'
+                                : resource === 'purchase-orders'
+                                  ? 'pending_receipt'
+                                  : 'draft',
+                      subtotal: items.reduce((sum, l) => sum + Number(l.line_amount), 0).toFixed(2),
+                      discount: '0.00',
+                      total: (
+                          items.reduce((sum, l) => sum + Number(l.line_amount), 0) +
+                          Number(body.tax || 0) +
+                          Number(body.shipping || 0)
+                      ).toFixed(2),
                       items,
                       details: { ...body, payments: [] },
                   }
                 : { details: {} }),
             created_at: '2026-11-16T12:00:00+00:00',
         }
+        if (resource === 'purchase-orders') record.edit_token = poToken(record)
         records[resource].push(record)
         return json(201, { data: record })
     }
     const record = records[resource].find((row) => row.id === Number(id))
     if (!record) return json(404, { message: 'Record not found.' })
     if (req.method === 'PATCH') {
+        if (resource === 'purchase-orders') {
+            if (body.edit_token !== poToken(record))
+                return json(409, {
+                    message:
+                        'This purchase order changed. Reload the latest version before saving; your unsaved edits have been kept.',
+                })
+            const { items, edit_token, ...fields } = body
+            if (items) {
+                let next = record.details.next_line_id || Math.max(...record.items.map((l) => l.id)) + 1
+                record.items = items.map((l) => ({
+                    ...record.items.find((old) => old.id === l.id),
+                    ...l,
+                    id: l.id || next++,
+                    unit_price: l.unit_cost || l.unit_price,
+                    sku: records.products.find((p) => p.id === l.product_id)?.sku,
+                    name: records.products.find((p) => p.id === l.product_id)?.name,
+                    line_amount: (Number(l.unit_cost || l.unit_price) * l.quantity).toFixed(2),
+                    received_quantity: record.items.find((old) => old.id === l.id)?.received_quantity || 0,
+                }))
+                record.details.next_line_id = next
+            }
+            Object.assign(record.details, fields)
+            Object.assign(record, fields)
+            record.status = record.items.every((l) => l.received_quantity === l.quantity)
+                ? 'received'
+                : record.items.some((l) => l.received_quantity > 0)
+                  ? 'partially_received'
+                  : 'pending_receipt'
+            record.edit_token = poToken(record)
+            return json(200, { data: record })
+        }
         Object.assign(record, body)
         if (record.details) Object.assign(record.details, body)
         return json(200, { data: record })
@@ -491,9 +623,13 @@ createServer(async (req, res) => {
                 )
             )
                 return json(422, { message: 'Invalid receipt contract.' })
+            const receipts = (record.details.receipts ||= [])
+            receipts.push({ items: body.items, created_at: new Date().toISOString() })
             for (const line of body.items)
                 record.items.find((item) => item.id === line.id).received_quantity += line.quantity_to_receive
-            record.status = record.items.some((line) => line.received_quantity < line.quantity) ? 'partial' : 'received'
+            record.status = record.items.some((line) => line.received_quantity < line.quantity)
+                ? 'partially_received'
+                : 'received'
         } else if (action === 'ship' && resource === 'orders') {
             ;(record.details.shipments ||= []).push({
                 items: body.items,
@@ -515,7 +651,11 @@ createServer(async (req, res) => {
                 {
                     process: 'processing',
                     cancel: 'cancelled',
-                    send: 'sent',
+                    send: resource === 'purchase-orders' ? record.status : 'sent',
+                    close: 'closed',
+                    reopen: record.items.some((l) => l.received_quantity > 0)
+                        ? 'partially_received'
+                        : 'pending_receipt',
                     prepare: 'prepared',
                     ship: 'shipped',
                     complete: 'completed',

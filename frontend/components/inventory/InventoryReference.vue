@@ -8,14 +8,7 @@ async function load() {
     if (item.value || !props.id) return
     let target = props.resource
     try {
-        let response
-        try {
-            response = await api.get(target, props.id)
-        } catch (error: any) {
-            if (target !== 'products' || error?.statusCode !== 404) throw error
-            target = 'variants'
-            response = await api.get(target, props.id)
-        }
+        const response = await api.get(target, props.id)
         const row = response.data
         cache.value[key.value] = {
             label: [row.sku || row.code, row.name || row.number || `#${row.id}`].filter(Boolean).join(' · '),

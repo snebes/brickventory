@@ -11,14 +11,11 @@ export interface DashboardProduct extends InventoryRecord {
     total_value: string
     cost_value: string
     category: string | null
-    has_variants: boolean
     on_order_quantity?: number
     reserved_quantity?: number
     can_create_draft?: boolean
     blocked_reason?: string | null
     product_id?: number
-    product_variant_id?: number | null
-    parent_id?: number | null
     suggested_quantity?: number
     supplier_id?: number | null
     supplier?: string | null
@@ -110,8 +107,6 @@ export function reorderLink(product: DashboardProduct): string {
             Math.min(1000000000, product.suggested_quantity || Math.max(1, product.min_stock - product.stock)),
         ),
     })
-    if (product.product_variant_id) query.set('product_variant_id', String(product.product_variant_id))
-    if (product.has_variants) query.set('variant_required', '1')
     if (product.supplier_id) query.set('supplier_id', String(product.supplier_id))
     if (product.currency) query.set('currency', product.currency)
     if (product.unit_cost) query.set('unit_cost', product.unit_cost)

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import PurchaseOrderOverview from './PurchaseOrderOverview.vue'
+import PurchaseOrderItems from './PurchaseOrderItems.vue'
+import PurchaseOrderRelated from './PurchaseOrderRelated.vue'
 import { inventoryResources, type InventoryRecord } from '~/shared/inventory'
 import { errorMessage, display, label, workflowActions, canEdit } from '~/utils/inventory'
 import InventoryBadge from './InventoryBadge.vue'
@@ -18,12 +21,17 @@ const {
 )
 const action = ref(''),
     error = ref(''),
+    closingLine = ref<number>(),
     deleting = ref(false),
     busy = ref(false)
 const actions = computed(() => (record.value ? workflowActions(props.resource, record.value) : []))
 const values = computed(() =>
     record.value
-        ? Object.entries({ ...record.value, ...record.value.details }).filter(
+        ? Object.entries(
+              props.resource === 'suppliers'
+                  ? { name: record.value.name }
+                  : { ...record.value, ...record.value.details },
+          ).filter(
               ([key, value]) =>
                   ![
                       'details',
@@ -32,6 +40,8 @@ const values = computed(() =>
                       'shipments',
                       'receipts',
                       'metadata',
+                      'legacy_po_status',
+                      'lifecycle_history',
                       'count_history',
                       'count_reviews',
                       'count_required',
@@ -44,13 +54,7 @@ const values = computed(() =>
         : [],
 )
 const historyType = computed(() =>
-    props.resource === 'customers'
-        ? 'orders'
-        : props.resource === 'suppliers'
-          ? 'price-history'
-          : props.resource === 'products'
-            ? 'variants'
-            : '',
+    props.resource === 'customers' ? 'orders' : props.resource === 'suppliers' ? 'price-history' : '',
 )
 const history = ref<InventoryRecord[]>([]),
     historyPage = ref(1),
@@ -89,6 +93,20 @@ async function setDefaultWarehouse() {
         busy.value = false
     }
 }
+async function closeLine() {
+    if (!closingLine.value) return
+    busy.value = true
+    error.value = ''
+    try {
+        await api.action('purchase-orders', Number(props.id), 'close', { items: [{ id: closingLine.value }] })
+        closingLine.value = undefined
+        await refresh()
+    } catch (e) {
+        error.value = errorMessage(e)
+    } finally {
+        busy.value = false
+    }
+}
 async function remove() {
     busy.value = true
     error.value = ''
@@ -103,7 +121,7 @@ async function remove() {
 }
 </script>
 <template>
-    <div>
+    <div :class="{ 'purchase-order-page': resource === 'purchase-orders' }">
         <NuxtLink class="back-link" :to="`/${resource}`">← Back to {{ config.title.toLowerCase() }}</NuxtLink>
         <div v-if="loadError" class="error" role="alert">
             {{ errorMessage(loadError) }} <button @click="refresh()">Retry</button>
@@ -152,13 +170,15 @@ async function remove() {
                     Receive return</button
                 ><NuxtLink class="button" to="/order-returns/new">Create return request</NuxtLink>
             </div>
+            <section v-if="closingLine" class="panel detail-section" role="alert">
+                <p>Close the remaining quantity on line {{ closingLine }}? Received stock stays unchanged.</p>
+                <button :disabled="busy" @click="closeLine">Confirm close line</button
+                ><button :disabled="busy" @click="closingLine = undefined">Keep line open</button>
+            </section>
             <InventoryDuplicate v-if="resource === 'products'" :product-id="record.id" />
-            <InventoryWarehouseLevels v-if="['products', 'variants'].includes(resource)" :product-id="record.id" />
+            <InventoryWarehouseLevels v-if="resource === 'products'" :product-id="record.id" />
             <InventorySerials
-                v-if="
-                    ['products', 'variants'].includes(resource) &&
-                    (record.details?.tracking === 'serial' || resource === 'variants')
-                "
+                v-if="resource === 'products' && record.details?.tracking === 'serial'"
                 :product-id="record.id" />
             <InventoryCountReview v-if="resource === 'stock-audits'" :record="record" @saved="refresh()" />
             <section v-if="resource === 'warehouses'" class="panel detail-section">
@@ -176,7 +196,8 @@ async function remove() {
                     >Packing slip {{ Number(index) + 1 }}</a
                 >
             </section>
-            <section class="panel detail-section">
+            <PurchaseOrderOverview v-if="resource === 'purchase-orders'" :record="record" />
+            <section v-else class="panel detail-section">
                 <h2>Details</h2>
                 <dl class="details-grid">
                     <div v-for="[key, value] in values" :key="key">
@@ -190,7 +211,15 @@ async function remove() {
                     </div>
                 </dl>
             </section>
-            <section v-if="record.items?.length" class="panel detail-section">
+            <section v-if="resource === 'purchase-orders'" class="panel detail-section">
+                <PurchaseOrderItems
+                    :model-value="record.items || []"
+                    :closed="record.status === 'closed'"
+                    readonly
+                    @close-line="closingLine = $event"
+                />
+            </section>
+            <section v-if="resource !== 'purchase-orders' && record.items?.length" class="panel detail-section">
                 <h2>Line items</h2>
                 <div class="table-viewport">
                     <table>
@@ -198,7 +227,6 @@ async function remove() {
                             <tr>
                                 <th>Line</th>
                                 <th>Product</th>
-                                <th>Variant</th>
                                 <th>Quantity</th>
                                 <th>Unit price</th>
                                 <th>Received</th>
@@ -212,13 +240,6 @@ async function remove() {
                                 <td>{{ line.id }}</td>
                                 <td>
                                     <NuxtLink :to="`/products/${line.product_id}`">#{{ line.product_id }}</NuxtLink>
-                                </td>
-                                <td>
-                                    <NuxtLink
-                                        v-if="line.product_variant_id"
-                                        :to="`/variants/${line.product_variant_id}`"
-                                        >#{{ line.product_variant_id }}</NuxtLink
-                                    ><span v-else>—</span>
                                 </td>
                                 <td>{{ line.quantity }}</td>
                                 <td>{{ line.unit_price || '—' }}</td>
@@ -250,6 +271,7 @@ async function remove() {
                 </div>
             </section>
             <section
+                v-if="resource !== 'purchase-orders'"
                 v-for="type in ['payments', 'shipments', 'receipts'].filter((type) => record!.details?.[type]?.length)"
                 :key="type"
                 class="panel detail-section"
@@ -263,17 +285,17 @@ async function remove() {
                     </li>
                 </ul>
             </section>
+            <PurchaseOrderRelated v-if="resource === 'purchase-orders'" :record="record" />
             <section v-if="historyType" class="panel detail-section">
                 <header class="section-header">
                     <h2>{{ label(historyType) }}</h2>
-                    <NuxtLink v-if="resource === 'products'" class="button" to="/variants/new">+ New variant</NuxtLink>
                 </header>
                 <p v-if="historyError" class="error" role="alert">
                     {{ historyError }} <button @click="loadHistory">Retry</button>
                 </p>
                 <div v-for="row in history" :key="row.id || row.purchase_order_id" class="history-row">
                     <NuxtLink
-                        :to="`/${resource === 'products' ? 'variants' : resource === 'suppliers' ? 'purchase-orders' : 'orders'}/${row.id || row.purchase_order_id}`"
+                        :to="`/${resource === 'suppliers' ? 'purchase-orders' : 'orders'}/${row.id || row.purchase_order_id}`"
                         >{{ row.name || row.number || `#${row.id || row.purchase_order_id}` }}</NuxtLink><InventoryBadge
                         v-if="row.status"
                         :value="row.status"
@@ -293,11 +315,11 @@ async function remove() {
                 </div>
             </section>
             <InventorySupplierCatalog
-                v-if="['products', 'variants'].includes(resource)"
+                v-if="resource === 'products'"
                 :product-id="record.id"
                 :default-cost="record.cost" />
             <InventorySupplierCatalog v-if="resource === 'suppliers'" :supplier-id="record.id" />
-            <InventoryAttachments v-if="['products', 'variants'].includes(resource)" :product-id="record.id" />
+            <InventoryAttachments v-if="resource === 'products'" :product-id="record.id" />
             <section v-if="!config.readonly && resource !== 'stock-adjustments'" class="delete-section">
                 <button v-if="!deleting" class="subtle danger" @click="deleting = true">
                     Delete {{ config.singular.toLowerCase() }}

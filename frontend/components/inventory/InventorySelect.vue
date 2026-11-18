@@ -7,6 +7,7 @@ const props = defineProps<{
     required?: boolean
     id: string
     filters?: Record<string, any>
+    skuOnly?: boolean
     disabled?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [number | ''] }>()
@@ -84,10 +85,18 @@ function searchOptions() {
         >
             <option value="">Select {{ resource.replaceAll('-', ' ') }}</option>
             <option v-if="selected && !rows.some((row) => row.id === selected?.id)" :value="selected.id">
-                {{ selected.sku || selected.number || '' }} {{ selected.name || `#${selected.id}` }}
+                {{
+                    skuOnly
+                        ? selected.sku || `#${selected.id}`
+                        : `${selected.sku || selected.number || ''} ${selected.name || `#${selected.id}`}`
+                }}
             </option>
             <option v-for="row in rows" :key="row.id" :value="row.id">
-                {{ row.sku || row.number || row.code || '' }} {{ row.name || `#${row.id}` }}
+                {{
+                    skuOnly
+                        ? row.sku || `#${row.id}`
+                        : `${row.sku || row.number || row.code || ''} ${row.name || `#${row.id}`}`
+                }}
             </option>
         </select>
         <div v-if="total > 20" class="lookup-pages">

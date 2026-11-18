@@ -100,6 +100,6 @@ final readonly class SupplierCatalog
 
     private function view(ProductSupplier $link): array
     {
-        return ['id' => $link->id, 'product_id' => $link->product->id, 'product_name' => $link->product->name, 'product_sku' => $link->product->sku, 'parent_id' => $link->product->parent?->id, 'supplier_id' => $link->supplier->id, 'supplier_name' => $link->supplier->name, 'supplier_active' => $link->supplier->isActive, 'supplier_sku' => $link->supplierSku, 'cost_price' => $link->costPrice, 'currency' => $link->currency, 'minimum_order_quantity' => $link->minimumOrderQuantity, 'lead_time_days' => $link->leadTimeDays, 'is_primary' => $link->isPrimary];
+        return ['id' => $link->id, 'product_id' => $link->product->id, 'product_name' => $link->product->name, 'product_sku' => $link->product->sku, 'supplier_id' => $link->supplier->id, 'supplier_name' => $link->supplier->name, 'supplier_active' => $link->supplier->isActive, 'supplier_sku' => $link->supplierSku, 'cost_price' => $link->costPrice, 'currency' => $link->currency, 'minimum_order_quantity' => $link->minimumOrderQuantity, 'lead_time_days' => $link->leadTimeDays, 'is_primary' => $link->isPrimary];
     }
 }

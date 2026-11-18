@@ -29,7 +29,7 @@ final readonly class DashboardService
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $currency = preg_match('/^[A-Z]{3}$/D', $this->currency) ? $this->currency : $this->defaultCurrency;
         $db = $this->em->getConnection();
-        // Aggregate physical balances once, then roll variants into their root product.
+        // Each independently stocked product contributes once.
         $stock = $db->fetchAllKeyValue('SELECT product_id, SUM(quantity) FROM inv_balance GROUP BY product_id');
         $outbound = $db->fetchAllKeyValue('SELECT product_id, MAX(created_at) FROM inv_movement WHERE quantity < 0 GROUP BY product_id');
         $catalog = $db->fetchAllAssociative('SELECT p.*, c.name AS category_name FROM inv_product p LEFT JOIN inv_category c ON c.id = p.category_id ORDER BY p.id DESC');
@@ -40,26 +40,24 @@ final readonly class DashboardService
             $row['is_active'] = (bool) $row['is_active'];
             $row['min_stock'] = (int) $row['min_stock'];
             $physical[$row['id']] = $row;
-            if (null === $row['parent_id']) {
-                $roots[$row['id']] = [
-                    'id' => $row['id'], 'name' => $row['name'], 'sku' => $row['sku'],
-                    'is_active' => $row['is_active'], 'min_stock' => $row['min_stock'],
-                    'stock' => 0, 'category_id' => null !== $row['category_id'] ? (int) $row['category_id'] : null,
-                    'category' => $row['category_name'], 'created_at' => $row['created_at'],
-                    'last_outbound' => null, 'total_value' => '0.00', 'cost_value' => '0.00',
-                    'price' => $row['price'], 'cost' => $row['cost'], 'has_variants' => false,
-                ];
-            }
+
+            $roots[$row['id']] = [
+                'id' => $row['id'], 'name' => $row['name'], 'sku' => $row['sku'],
+                'is_active' => $row['is_active'], 'min_stock' => $row['min_stock'],
+                'stock' => 0, 'category_id' => null !== $row['category_id'] ? (int) $row['category_id'] : null,
+                'category' => $row['category_name'], 'created_at' => $row['created_at'],
+                'last_outbound' => null, 'total_value' => '0.00', 'cost_value' => '0.00',
+                'price' => $row['price'], 'cost' => $row['cost'],
+            ];
         }
         foreach ($physical as $row) {
-            $rootId = (int) ($row['parent_id'] ?? $row['id']);
+            $rootId = $row['id'];
             if (!isset($roots[$rootId])) {
                 continue;
             }
             $root = &$roots[$rootId];
             $quantity = (int) ($stock[$row['id']] ?? 0);
             $root['stock'] += $quantity;
-            $root['has_variants'] = $root['has_variants'] || null !== $row['parent_id'];
             $last = $outbound[$row['id']] ?? null;
             if ($last && (!$root['last_outbound'] || $last > $root['last_outbound'])) {
                 $root['last_outbound'] = $last;
@@ -123,13 +121,13 @@ final readonly class DashboardService
             $total = $this->totals->calculate($items, $details)['total'];
             $summary = ['id' => (int) $document['id'], 'number' => $document['number'], 'status' => $document['status'], 'total' => $total, 'currency' => $documentCurrency, 'created_at' => $document['created_at'], 'order_date' => $details['order_date'] ?? substr($document['created_at'], 0, 10)];
             if ('purchase-orders' === $kind) {
-                if (in_array($document['status'], ['draft', 'sent', 'partial'], true)) {
+                if (in_array($document['status'], ['pending_receipt', 'partially_received'], true)) {
                     ++$stats['pendingPurchaseOrders'];
                 }
                 if (count($purchases) < 5) {
                     $purchases[] = $summary + ['supplier' => $document['supplier_name']];
                 }
-                if ('cancelled' !== $document['status'] && $document['supplier_active']) {
+                if ('closed' !== $document['status'] && $document['supplier_active']) {
                     foreach ($items as $line) {
                         $id = (int) $line['product_id'];
                         $suppliers[$id] ??= ['supplier_id' => (int) $document['supplier_id'], 'supplier' => $document['supplier_name'], 'unit_cost' => $line['unit_price'], 'currency' => $documentCurrency];

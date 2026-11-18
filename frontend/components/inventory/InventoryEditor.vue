@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import PurchaseOrderEditorFields from './PurchaseOrderEditorFields.vue'
+import PurchaseOrderItems from './PurchaseOrderItems.vue'
+import { emptyPurchaseOrderLine } from '~/shared/purchaseOrders'
 import { inventoryResources, type InventoryRecord, type InventoryLine } from '~/shared/inventory'
 import { formValues, formPayload, linePayload, errorMessage, canEdit } from '~/utils/inventory'
 import InventoryFields from './InventoryFields.vue'
@@ -27,6 +30,8 @@ const fields = computed(() =>
     ),
 )
 const values = ref(formValues(fields.value, record.value || undefined))
+if (props.resource === 'purchase-orders' && !props.id && !values.value.order_date)
+    values.value.order_date = new Date().toISOString().slice(0, 10)
 const lines = ref<InventoryLine[]>(
     (record.value?.items || []).map((line) => ({ ...line, serialText: (line.serials || []).join('\n') })),
 )
@@ -47,11 +52,9 @@ if (!props.id && props.resource === 'purchase-orders') {
             typeof route.query.unit_cost === 'string' && /^\d{1,10}(?:\.\d{1,2})?$/.test(route.query.unit_cost)
                 ? route.query.unit_cost
                 : '0.00'
-        const variantId = Number(route.query.product_variant_id)
         lines.value = [
             {
                 product_id: productId,
-                ...(Number.isSafeInteger(variantId) && variantId > 0 ? { product_variant_id: variantId } : {}),
                 quantity,
                 unit_price: unitCost,
                 serialText: '',
@@ -62,6 +65,15 @@ if (!props.id && props.resource === 'purchase-orders') {
             values.value.currency = route.query.currency
     }
 }
+if (props.resource === 'purchase-orders') {
+    lines.value = lines.value.map((line, index) => ({ ...line, _entryKey: index, _manualRate: !!line.id }))
+    if (lines.value.length < 500) lines.value.push(emptyPurchaseOrderLine(lines.value.length))
+}
+const hasReceipts = computed(
+    () => (record.value?.items || []).some((l) => l.received_quantity > 0) || !!record.value?.details?.receipts?.length,
+)
+const poAmounts = ref<string[]>([])
+const poLookupBusy = ref(false)
 const busy = ref(false),
     error = ref('')
 useHead({ title: `${props.id ? 'Edit' : 'New'} ${config.singular.toLowerCase()} · Brickventory` })
@@ -69,14 +81,10 @@ async function save() {
     busy.value = true
     error.value = ''
     try {
+        if (poLookupBusy.value) throw new Error('Wait for the vendor item details to finish loading before saving.')
         const body = formPayload(fields.value, values.value)
-        if (
-            !props.id &&
-            props.resource === 'purchase-orders' &&
-            route.query.variant_required === '1' &&
-            lines.value.some((line) => line.product_id === Number(route.query.product_id) && !line.product_variant_id)
-        )
-            throw new Error('Choose a variant for the product being replenished before saving.')
+        if (props.resource === 'purchase-orders' && !body.supplier_id)
+            throw new Error('Select or create a vendor before saving the purchase order.')
         if (config.document)
             body.items =
                 props.resource === 'order-returns'
@@ -100,9 +108,10 @@ async function save() {
                                       : {}),
                               }
                           })
-                    : linePayload(props.resource, lines.value)
+                    : linePayload(props.resource, lines.value, props.resource === 'purchase-orders' && !!props.id)
         if (props.resource === 'orders' && !body.customer_id && !body.customer_name)
             throw new Error('Choose a customer or enter a customer name.')
+        if (props.resource === 'purchase-orders' && props.id) body.edit_token = record.value?.edit_token
         const result = props.id
             ? await api.update(props.resource, Number(props.id), body)
             : await api.create(props.resource, body)
@@ -115,7 +124,7 @@ async function save() {
 }
 </script>
 <template>
-    <div>
+    <div :class="{ 'purchase-order-page': resource === 'purchase-orders' }">
         <NuxtLink :to="`/${resource}`" class="back-link">← Back to {{ config.title.toLowerCase() }}</NuxtLink>
         <header class="page-header">
             <div>
@@ -123,21 +132,57 @@ async function save() {
                 <h1>{{ id ? 'Edit' : 'New' }} {{ config.singular.toLowerCase() }}</h1>
                 <p>{{ config.description }}</p>
             </div>
+            <div v-if="resource === 'purchase-orders'" class="actions">
+                <NuxtLink class="button" :to="id ? `/purchase-orders/${id}` : '/purchase-orders'"
+                    >Back to purchase orders</NuxtLink
+                ><button type="submit" form="inventory-editor-form" class="primary" :disabled="busy || poLookupBusy">
+                    Save
+                </button>
+            </div>
         </header>
         <div v-if="loadError" class="error" role="alert">
             {{ errorMessage(loadError) }} <NuxtLink :to="`/${resource}`">Return to list</NuxtLink>
         </div>
-        <form v-else class="panel editor" @submit.prevent="save">
-            <InventoryFields v-model="values" :fields="fields" :disabled="busy" /><InventoryReturnLines
+        <form id="inventory-editor-form" v-else class="panel editor" @submit.prevent="save">
+            <PurchaseOrderEditorFields
+                v-if="resource === 'purchase-orders'"
+                v-model="values"
+                :fields="fields"
+                :lines="lines"
+                :has-receipts="hasReceipts"
+                @amounts="poAmounts = $event"
+                :disabled="busy"
+            /><InventoryFields v-else v-model="values" :fields="fields" :disabled="busy" /><InventoryReturnLines
                 v-if="resource === 'order-returns'"
                 v-model="lines"
                 :order-id="values.order_id"
                 :disabled="busy"
+            /><PurchaseOrderItems
+                :amounts="poAmounts"
+                v-else-if="resource === 'purchase-orders'"
+                v-model="lines"
+                @resolving="poLookupBusy = $event"
+                :supplier-id="values.supplier_id"
+                :currency="values.currency"
+                :disabled="busy"
             /><InventoryLines v-else-if="config.document" v-model="lines" :resource="resource" :disabled="busy" />
-            <p v-if="error" class="error" role="alert">{{ error }}</p>
+            <details v-if="resource === 'purchase-orders'" class="po-additional">
+                <summary>Additional information</summary>
+                <label>Memo<textarea v-model="values.notes" :disabled="busy" /></label>
+            </details>
+            <p v-if="resource === 'purchase-orders' && hasReceipts" class="muted">
+                Received lines keep their item, rate and tracking information. Quantities must cover received units.
+                Vendor, currency, tax and shipping are locked.
+            </p>
+            <p v-if="error" class="error" role="alert">
+                {{ error }}
+                <NuxtLink v-if="resource === 'purchase-orders' && id" :to="`/purchase-orders/${id}`"
+                    >View latest purchase order</NuxtLink
+                >
+            </p>
             <footer class="form-footer">
                 <NuxtLink class="button" :to="id ? `/${resource}/${id}` : `/${resource}`">Cancel</NuxtLink
-                ><button class="primary" :disabled="busy">
+                ><button class="primary" :disabled="busy || poLookupBusy">
                     {{ busy ? 'Saving…' : `Save ${config.singular.toLowerCase()}` }}
                 </button>
             </footer>

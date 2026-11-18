@@ -20,7 +20,9 @@ export function inventoryProxyPath(raw: string): string | null {
             return null
         return `barcode-lookup/${encodeURIComponent(barcode)}`
     }
+    if (/^products\/\d+\/variants$/.test(raw)) return null
     if (raw === 'dashboard') return raw
+    if (/^vendors(?:\/\d+)?$/.test(raw)) return raw
     if (/^product-imports(?:\/[a-f0-9-]{36}(?:\/(?:cancel|resume|errors))?)?$/i.test(raw)) return raw
     if (!/^[a-z0-9/-]+$/i.test(raw) || !inventoryResources[segments[0]!]) return null
     return raw

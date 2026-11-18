@@ -44,7 +44,7 @@ async function perform(id: number, review = false) {
         <h2>Record and review counts</h2>
         <p>Recording a new count clears its review. Review every line before completing a count entered here.</p>
         <div v-for="line in record.items" :key="line.id" class="line-card">
-            <h3>Line {{ line.id }} · Product #{{ line.product_variant_id || line.product_id }}</h3>
+            <h3>Line {{ line.id }} · Product #{{ line.product_id }}</h3>
             <p>
                 Expected {{ line.expected_quantity }} · Counted {{ line.quantity }} ·
                 {{ record.details?.count_reviews?.[String(line.id)] ? 'Reviewed' : 'Awaiting review' }}

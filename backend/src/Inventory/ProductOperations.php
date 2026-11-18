@@ -28,13 +28,13 @@ final class ProductOperations
         return $this->transaction(function () use ($id, $data) {
             $source = $this->inventory->get('products', $id);
             $this->em->refresh($source, LockMode::PESSIMISTIC_WRITE);
-            $body = array_intersect_key($source->details, array_flip(['unit', 'metadata', 'tracking', 'options', 'reorder_point', 'reorder_quantity', 'max_stock']));
+            $body = array_intersect_key($source->details, array_flip(['unit', 'metadata', 'tracking', 'reorder_point', 'reorder_quantity', 'max_stock']));
             $body += ['sku' => $data['sku'] ?? '', 'name' => $data['name'] ?? $source->name.' (copy)', 'description' => $source->description, 'price' => $source->price, 'cost' => $source->cost, 'min_stock' => $source->minStock, 'is_active' => $source->isActive];
             if ($source->category) {
                 $body['category_id'] = $source->category->id;
             }
 
-            // Identity, variants, stock, supplier links, barcodes and attachments are independent.
+            // Identity, stock, supplier links, barcodes and attachments are independent.
             return $this->inventory->view($this->inventory->create('products', $body));
         });
     }

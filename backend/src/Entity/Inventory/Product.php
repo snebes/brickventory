@@ -36,6 +36,7 @@ class Product
     #[ORM\Column(type: 'boolean')]
     public bool $isActive = true;
 
+    // Retained only for pre-removal records; no API creates or exposes this relationship.
     #[ORM\ManyToOne(targetEntity: self::class)]
     #[ORM\JoinColumn(onDelete: 'RESTRICT')]
     public ?Product $parent = null;

@@ -57,6 +57,173 @@ final class InventoryApiTest extends WebTestCase
         return json_decode($this->client->getResponse()->getContent(), true)['data'];
     }
 
+    public function testVariationsAreRemovedAndLegacyProductsRemainUsable(): void
+    {
+        [$p, $a] = $this->fixtures();
+        $em = self::getContainer()->get('doctrine')->getManager();
+        $parent = $em->find(\App\Entity\Inventory\Product::class, $p);
+        $child = new \App\Entity\Inventory\Product();
+        $child->parent = $parent;
+        $child->name = 'Legacy red brick';
+        $child->sku = 'LEGACY-RED';
+        $child->price = '2.00';
+        $child->cost = '0.50';
+        $child->details = ['attributes' => ['color' => 'red']];
+        $em->persist($child);
+        $em->flush();
+        $id = $child->id;
+        $this->call('GET', 'variants', [], 404);
+        $this->call('POST', 'variants', ['name' => 'Removed'], 404);
+        $this->call('GET', "products/$p/variants", [], 404);
+        $this->call('POST', 'products', ['name' => 'Invalid', 'sku' => 'INVALID', 'options' => []], 422);
+        $this->call('PATCH', "products/$id", ['attributes' => []], 422);
+        $this->call('POST', 'stock-adjustments', ['product_id' => $p, 'product_variant_id' => $id, 'location_id' => $a, 'quantity' => 1], 422);
+        $this->call('POST', 'orders', ['customer_name' => 'Buyer', 'location_id' => $a, 'items' => [['product_id' => $p, 'product_variant_id' => $id, 'quantity' => 1]]], 422);
+        $this->call('POST', 'stock-adjustments', ['product_id' => $id, 'location_id' => $a, 'quantity' => 5], 201);
+        self::assertSame(2, $this->call('GET', 'products')['meta']['total']);
+        $view = $this->call('GET', "products/$id")['data'];
+        self::assertArrayNotHasKey('parent_id', $view);
+        self::assertArrayNotHasKey('attributes', $view['details']);
+        self::assertSame(5, $view['stock']);
+        self::assertSame(0, $this->call('GET', "products/$p")['data']['stock']);
+        $po = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $po, 'items' => [['product_id' => $p, 'quantity' => 3]]], 201)['data']['id'];
+        $doc = $em->find(\App\Entity\Inventory\Document::class, $po);
+        $doc->items[0]['product_variant_id'] = $id;
+        $em->flush();
+        $view = $this->call('GET', "purchase-orders/$po")['data'];
+        self::assertSame($id, $view['items'][0]['product_id']);
+        self::assertArrayNotHasKey('product_variant_id', $view['items'][0]);
+        $this->call('POST', "purchase-orders/$po/receive", ['items' => [['id' => 1, 'quantity_to_receive' => 1, 'receiving_location_id' => $a]]]);
+        $view = $this->call('GET', "purchase-orders/$po")['data'];
+        $view = $this->call('PATCH', "purchase-orders/$po", ['edit_token' => $view['edit_token'], 'items' => [['id' => 1, 'product_id' => $id, 'quantity' => 4, 'unit_cost' => '0.00']]])['data'];
+        self::assertSame(1, $view['items'][0]['received_quantity']);
+        self::assertSame($id, $view['items'][0]['product_id']);
+        self::assertSame(6, $this->call('GET', "products/$id")['data']['stock']);
+    }
+
+    public function testVariationRetirementMigrationPreservesInheritedSettingsAndStock(): void
+    {
+        require_once dirname(__DIR__, 2).'/migrations/Version20261118195439.php';
+        [$p, $a] = $this->fixtures();
+        $this->call('PATCH', "products/$p", ['tracking' => 'batch']);
+        $category = $this->call('POST', 'categories', ['name' => 'Bricks'], 201)['data']['id'];
+        $this->call('PATCH', "products/$p", ['category_id' => $category]);
+        $em = self::getContainer()->get('doctrine')->getManager();
+        $child = new \App\Entity\Inventory\Product();
+        $child->parent = $em->find(\App\Entity\Inventory\Product::class, $p);
+        $child->name = 'Retired variant';
+        $child->sku = 'RETIRED';
+        $child->price = '1.00';
+        $child->cost = '0.50';
+        $child->details = ['attributes' => ['size' => 'small']];
+        $em->persist($child);
+        $em->flush();
+        $id = $child->id;
+        $this->call('POST', 'stock-adjustments', ['product_id' => $id, 'location_id' => $a, 'quantity' => 3, 'batch' => 'LOT-1'], 201);
+        $db = $em->getConnection();
+        $before = $db->fetchAllAssociative('SELECT * FROM inv_movement');
+        $migration = new \DoctrineMigrations\Version20261118195439($db, new \Psr\Log\NullLogger());
+        $migration->up(new \Doctrine\DBAL\Schema\Schema());
+        foreach ($migration->getSql() as $q) {
+            $db->executeStatement($q->getStatement(), $q->getParameters(), $q->getTypes());
+        }
+        $em->clear();
+        $view = $this->call('GET', "products/$id")['data'];
+        self::assertSame('batch', $view['details']['tracking']);
+        self::assertSame($category, $view['category_id']);
+        self::assertSame(3, $view['stock']);
+        self::assertSame($before, $db->fetchAllAssociative('SELECT * FROM inv_movement'));
+        self::assertNull($db->fetchOne('SELECT parent_id FROM inv_product WHERE id = ?', [$id]));
+        self::assertArrayNotHasKey('_legacy_variation', $view['details']);
+        self::assertArrayNotHasKey('attributes', $view['details']);
+        $details = json_decode($db->fetchOne('SELECT details FROM inv_product WHERE id = ?', [$id]), true);
+        self::assertSame($p, $details['_legacy_variation']['parent_id']);
+        self::assertSame(['size' => 'small'], $details['_legacy_variation']['attributes']);
+        $this->call('POST', 'orders', ['customer_name' => 'Buyer', 'location_id' => $a, 'items' => [['product_id' => $id, 'quantity' => 1, 'batch' => 'LOT-1']]], 201);
+        self::assertSame(2, $this->call('GET', "products/$id")['data']['stock']);
+    }
+
+    public function testPurchaseOrderItemLookupSearchesVendorCatalogAndDefaultsRates(): void
+    {
+        [$p] = $this->fixtures();
+        $vendor = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $other = $this->call('POST', 'vendors', ['name' => 'Other'], 201)['data']['id'];
+        $this->call('POST', "products/$p/suppliers", ['supplier_id' => $vendor, 'supplier_sku' => 'VENDOR-RED', 'cost_price' => '0.75', 'currency' => 'USD'], 201);
+        $this->call('POST', "products/$p/suppliers", ['supplier_id' => $other, 'supplier_sku' => 'OTHER-RED', 'cost_price' => '9.00', 'currency' => 'EUR'], 201);
+        $base = "purchase-orders/items?supplier_id=$vendor&currency=USD";
+        foreach (['part-1', 'bRiCk', 'vendor-red'] as $search) {
+            $row = $this->call('GET', $base.'&search='.$search)['data'][0];
+            self::assertSame($p, $row['id']);
+            self::assertSame('VENDOR-RED', $row['supplier_sku']);
+            self::assertSame('0.75', $row['default_rate']);
+            self::assertSame('vendor', $row['rate_source']);
+        }
+        self::assertSame([], $this->call('GET', $base.'&search=other-red')['data']);
+        self::assertSame([], $this->call('GET', 'purchase-orders/items?search=vendor-red')['data']);
+        self::assertSame('0.00', $this->call('GET', "purchase-orders/items?supplier_id=$vendor&currency=EUR")['data'][0]['default_rate']);
+        $literal = $this->call('POST', 'products', ['name' => 'Literal percent', 'sku' => '100%PART', 'cost' => '1.25'], 201)['data']['id'];
+        self::assertSame([$literal], array_column($this->call('GET', 'purchase-orders/items?search=%25')['data'], 'id'));
+        $inactive = $this->call('POST', 'products', ['name' => 'Inactive', 'sku' => 'INACTIVE', 'is_active' => false], 201)['data']['id'];
+        self::assertSame(2, $this->call('GET', 'purchase-orders/items?per_page=1')['meta']['total']);
+        self::assertCount(1, $this->call('GET', 'purchase-orders/items?page=2&per_page=1')['data']);
+        $rows = $this->call('GET', "purchase-orders/items?ids=$p,$literal,$inactive&supplier_id=$vendor&currency=USD")['data'];
+        self::assertCount(3, $rows);
+        $rows = array_column($rows, null, 'id');
+        self::assertSame('1.25', $rows[$literal]['default_rate']);
+        self::assertSame('', $rows[$literal]['supplier_sku']);
+        self::assertFalse($rows[$inactive]['is_active']);
+        foreach (['page=0', 'per_page=101', 'supplier_id=-1', 'currency=bad', 'ids=1,invalid'] as $bad) {
+            $this->call('GET', 'purchase-orders/items?'.$bad, [], 422);
+        }
+        $this->call('GET', 'purchase-orders/items?supplier_id=999999', [], 404);
+        $this->client->setServerParameter('HTTP_AUTHORIZATION', '');
+        $this->call('GET', 'purchase-orders/items', [], 401);
+    }
+
+    public function testPastedPurchaseOrderValidationIsExactCorrectableAndReadOnly(): void
+    {
+        [$p] = $this->fixtures();
+        $v = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $other = $this->call('POST', 'vendors', ['name' => 'Other vendor'], 201)['data']['id'];
+        $second = $this->call('POST', 'products', ['name' => 'Second', 'sku' => 'SECOND'], 201)['data']['id'];
+        $this->call('POST', "products/$p/suppliers", ['supplier_id' => $v, 'supplier_sku' => 'VENDOR-RED', 'cost_price' => '9.00'], 201);
+        $this->call('POST', "products/$second/suppliers", ['supplier_id' => $other, 'supplier_sku' => 'OTHER-SKU'], 201);
+        $body = ['supplier_id' => $v, 'currency' => 'USD', 'rows' => [
+            ['item' => 'part-1', 'quantity' => '003', 'rate' => '0.75'],
+            ['item' => 'VENDOR-RED', 'quantity' => '2', 'rate' => '1'],
+            ['item' => 'PART', 'quantity' => '0', 'rate' => 'bad'],
+            ['item' => 'OTHER-SKU', 'quantity' => '1', 'rate' => '1.00'],
+        ]];
+        $result = $this->call('POST', 'purchase-orders/items/validate', $body);
+        self::assertFalse($result['valid']);
+        self::assertSame($p, $result['data'][0]['item']['id']);
+        self::assertSame(3, $result['data'][0]['quantity']);
+        self::assertSame('0.75', $result['data'][0]['rate']);
+        self::assertSame('1.00', $result['data'][1]['rate']);
+        self::assertTrue($result['data'][1]['valid']);
+        self::assertSame(['item', 'quantity', 'rate'], array_keys($result['data'][2]['errors']));
+        self::assertArrayHasKey('item', $result['data'][3]['errors']);
+        $this->call('POST', "products/$second/suppliers", ['supplier_id' => $v, 'supplier_sku' => 'VENDOR-RED'], 201);
+        $body['rows'] = [['item' => 'VENDOR-RED', 'quantity' => '2', 'rate' => '1.25']];
+        self::assertStringContainsString('More than one', $this->call('POST', 'purchase-orders/items/validate', $body)['data'][0]['errors']['item']);
+        $body['rows'][0]['product_id'] = $second;
+        $result = $this->call('POST', 'purchase-orders/items/validate', $body);
+        self::assertTrue($result['valid']);
+        self::assertSame($second, $result['data'][0]['item']['id']);
+        $body['rows'][0]['item'] = 'PART-1';
+        self::assertFalse($this->call('POST', 'purchase-orders/items/validate', $body)['valid']);
+        $body['rows'] = array_fill(0, 501, ['item' => 'PART-1', 'quantity' => '1', 'rate' => '1']);
+        $this->call('POST', 'purchase-orders/items/validate', $body, 422);
+        $this->call('POST', 'purchase-orders/items/validate', ['rows' => [['item' => 'PART-1', 'quantity' => '1', 'rate' => '1', 'unexpected' => true]]], 422);
+        $this->call('POST', 'purchase-orders/items/validate', ['rows' => []], 422);
+        $db = self::getContainer()->get('doctrine')->getConnection();
+        self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_document'));
+        self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_movement'));
+        $this->client->setServerParameter('HTTP_AUTHORIZATION', '');
+        $this->call('POST', 'purchase-orders/items/validate', ['rows' => []], 401);
+    }
+
     public function testBackgroundImportQueuesThenCheckpointsAndIgnoresDuplicateDelivery(): void
     {
         $csv = "sku,name,price\n";
@@ -150,6 +317,163 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame('queued', $this->call('GET', "product-imports/$active")['data']['status']);
         self::assertFileDoesNotExist(self::getContainer()->get(\App\Inventory\ProductImportStorage::class)->path($done));
         self::assertFileExists(self::getContainer()->get(\App\Inventory\ProductImportStorage::class)->path($active));
+    }
+
+    public function testNameOnlyVendorsUseExistingSupplierReferences(): void
+    {
+        $vendor = $this->call('POST', 'vendors', ['name' => '  Inline vendor  '], 201)['data'];
+        self::assertSame(['id' => $vendor['id'], 'name' => 'Inline vendor'], $vendor);
+        $id = $vendor['id'];
+        self::assertSame($vendor, $this->call('GET', "vendors/$id")['data']);
+        self::assertSame('Renamed', $this->call('PATCH', "vendors/$id", ['name' => 'Renamed'])['data']['name']);
+        self::assertCount(1, $this->call('GET', 'vendors?search=Renamed')['data']);
+        $this->call('POST', 'vendors', ['name' => '   '], 422);
+        $this->call('POST', 'vendors', ['name' => 'Name', 'email' => 'extra@example.com'], 422);
+        $this->call('PATCH', "vendors/$id", ['name' => 'Name', 'currency' => 'USD'], 422);
+        [$product] = $this->fixtures();
+        $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $id, 'items' => [['product_id' => $product, 'quantity' => 1]]], 201)['data'];
+        self::assertSame($id, $po['supplier_id']);
+    }
+
+    public function testVendorEditsPreserveLegacyDetailsWithoutExposingThem(): void
+    {
+        $id = $this->call('POST', 'suppliers', ['name' => 'Legacy', 'email' => 'legacy@example.com', 'currency' => 'EUR'], 201)['data']['id'];
+        self::assertSame(['id' => $id, 'name' => 'New name'], $this->call('PATCH', "vendors/$id", ['name' => 'New name'])['data']);
+        $legacy = $this->call('GET', "suppliers/$id")['data'];
+        self::assertSame('legacy@example.com', $legacy['email']);
+        self::assertSame('EUR', $legacy['details']['currency']);
+        self::assertSame(['id' => $id, 'name' => 'New name'], $this->call('GET', 'vendors')['data'][0]);
+    }
+
+    public function testPurchaseOrderReceiptLifecycleAndLineClosure(): void
+    {
+        [$p, $a] = $this->fixtures();
+        $v = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $v, 'items' => [['product_id' => $p, 'quantity' => 5], ['product_id' => $p, 'quantity' => 2]]], 201)['data'];
+        $id = $po['id'];
+        self::assertSame('pending_receipt', $po['status']);
+        $receipt = ['items' => [['id' => 1, 'quantity_to_receive' => 2, 'receiving_location_id' => $a]]];
+        self::assertSame('partially_received', $this->call('POST', "purchase-orders/$id/receive", $receipt)['data']['status']);
+        $this->call('POST', "purchase-orders/$id/close", ['items' => [['id' => 1]], 'reason' => 'Short delivery']);
+        $this->call('POST', "purchase-orders/$id/receive", $receipt, 422);
+        self::assertSame('closed', $this->call('POST', "purchase-orders/$id/close")['data']['status']);
+        self::assertSame(2, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+        $this->call('POST', "purchase-orders/$id/receive", $receipt, 422);
+        self::assertSame('partially_received', $this->call('POST', "purchase-orders/$id/reopen")['data']['status']);
+        $this->call('POST', "purchase-orders/$id/receive", ['items' => [['id' => 1, 'quantity_to_receive' => 3, 'receiving_location_id' => $a], ['id' => 2, 'quantity_to_receive' => 2, 'receiving_location_id' => $a]]]);
+        self::assertSame('received', $this->call('GET', "purchase-orders/$id")['data']['status']);
+        $this->call('POST', "purchase-orders/$id/close");
+        self::assertSame('received', $this->call('POST', "purchase-orders/$id/reopen")['data']['status']);
+    }
+
+    public function testPurchaseOrderEditingPreservesReceiptsAndStableLineIds(): void
+    {
+        [$p, $a] = $this->fixtures();
+        $v = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $v, 'currency' => 'USD', 'items' => [['product_id' => $p, 'quantity' => 5, 'unit_cost' => '0.75'], ['product_id' => $p, 'quantity' => 2], ['product_id' => $p, 'quantity' => 3]]], 201)['data'];
+        $id = $po['id'];
+        $stale = $po['edit_token'];
+        $po = $this->call('POST', "purchase-orders/$id/receive", ['items' => [['id' => 1, 'quantity_to_receive' => 2, 'receiving_location_id' => $a]]])['data'];
+        $history = $po['details']['receipts'];
+        self::assertSame('0.75', $history[0]['items'][0]['unit_cost']);
+        $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $stale, 'notes' => 'Stale edit'], 409);
+        $this->call('PATCH', "purchase-orders/$id", ['notes' => 'Missing token'], 409);
+        foreach ([['supplier_id' => $v + 1], ['currency' => 'EUR'], ['shipping' => '1.00'], ['tax' => '1.00'], ['items' => [['id' => 1, 'quantity' => 1]]], ['items' => [['id' => 1, 'unit_cost' => '0.76']]], ['items' => [['id' => 1, 'product_id' => $p + 1]]], ['items' => [['id' => 2]]], ['items' => [['id' => 1], ['id' => 1]]], ['items' => [['id' => 99]]]] as $bad) {
+            $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token']] + $bad, 422);
+        }
+        $po = $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'notes' => 'Later delivery', 'expected_date' => '2026-12-10', 'items' => [['id' => 3, 'quantity' => 4], ['id' => 1, 'quantity' => 6, 'unit_cost' => '0.75', 'product_id' => $p, 'batch' => '', 'serials' => [], 'supplier_sku' => '', 'expires_at' => null], ['product_id' => $p, 'quantity' => 2, 'unit_cost' => '1.00']]])['data'];
+        self::assertSame([3, 1, 4], array_column($po['items'], 'id'));
+        self::assertSame([0, 2, 0], array_column($po['items'], 'received_quantity'));
+        self::assertSame($history, $po['details']['receipts']);
+        self::assertSame('0.75', $po['items'][1]['unit_price']);
+        self::assertSame('Later delivery', $po['details']['notes']);
+        self::assertSame(2, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+        $po = $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'items' => [['id' => 1, 'quantity' => 2], ['product_id' => $p, 'quantity' => 1]]])['data'];
+        self::assertSame([1, 5], array_column($po['items'], 'id'));
+        $beforeFinalReceipt = $po['edit_token'];
+        $this->call('POST', "purchase-orders/$id/receive", ['items' => [['id' => 5, 'quantity_to_receive' => 1, 'receiving_location_id' => $a]]]);
+        $po = $this->call('GET', "purchase-orders/$id")['data'];
+        self::assertSame('received', $po['status']);
+        $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $beforeFinalReceipt, 'notes' => 'Stale completion'], 409);
+        self::assertSame(2, $po['items'][0]['received_quantity']);
+        self::assertCount(2, $po['details']['receipts']);
+        self::assertSame(3, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+        $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'notes' => 'Locked'], 422);
+    }
+
+    public function testPurchaseOrderClosedLinesAndStaleEditsAreProtected(): void
+    {
+        [$p] = $this->fixtures();
+        $v = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $v, 'items' => [['product_id' => $p, 'quantity' => 5], ['product_id' => $p, 'quantity' => 2]]], 201)['data'];
+        $id = $po['id'];
+        $first = $po['edit_token'];
+        $po = $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $first, 'notes' => 'First editor'])['data'];
+        $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $first, 'notes' => 'Second editor'], 409);
+        $po = $this->call('POST', "purchase-orders/$id/close", ['items' => [['id' => 1]]])['data'];
+        $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'items' => [['id' => 1, 'quantity' => 4], ['id' => 2]]], 422);
+        $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'items' => [['id' => 2]]], 422);
+        $po = $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'items' => [['id' => 1], ['id' => 2, 'unit_cost' => '2.00']]])['data'];
+        self::assertTrue($po['items'][0]['closed']);
+        self::assertSame('2.00', $po['items'][1]['unit_price']);
+        $po = $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'items' => [['id' => 1], ['id' => 2, 'supplier_sku' => 'TEMP', 'batch' => 'BATCH', 'serials' => ['ONE']]]])['data'];
+        $po = $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'items' => [['id' => 1], ['id' => 2, 'supplier_sku' => '', 'batch' => '', 'serials' => []]]])['data'];
+        self::assertSame('', $po['items'][1]['supplier_sku']);
+        self::assertSame('', $po['items'][1]['batch']);
+        self::assertSame([], $po['items'][1]['serials']);
+
+        $po = $this->call('POST', "purchase-orders/$id/close")['data'];
+        $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $po['edit_token'], 'notes' => 'Locked'], 422);
+    }
+
+    public function testPurchaseOrderMigrationUsesReceiptQuantitiesAndPreservesHistory(): void
+    {
+        require_once dirname(__DIR__, 2).'/migrations/Version20261118030000.php';
+        [$p] = $this->fixtures();
+        $v = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $db = self::getContainer()->get('doctrine')->getConnection();
+        $ids = [];
+        foreach (['draft', 'sent', 'partial', 'received', 'cancelled'] as $old) {
+            $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $v, 'items' => [['product_id' => $p, 'quantity' => 5]]], 201)['data'];
+            $items = $po['items'];
+            $items[0]['received_quantity'] = 'partial' === $old ? 2 : ('received' === $old ? 5 : 0);
+            $db->update('inv_document', ['status' => $old, 'items' => json_encode($items)], ['id' => $po['id']]);
+            $ids[] = $po['id'];
+        }
+        $migration = new \DoctrineMigrations\Version20261118030000($db, new \Psr\Log\NullLogger());
+        $migration->up(new \Doctrine\DBAL\Schema\Schema());
+        foreach ($migration->getSql() as $q) {
+            $db->executeStatement($q->getStatement(), $q->getParameters(), $q->getTypes());
+        }
+        self::assertSame(['pending_receipt', 'pending_receipt', 'partially_received', 'received', 'closed'], $db->fetchFirstColumn("SELECT status FROM inv_document WHERE kind = 'purchase-orders' ORDER BY id"));
+        self::assertSame(2, json_decode($db->fetchOne('SELECT items FROM inv_document WHERE id = ?', [$ids[2]]), true)[0]['received_quantity']);
+        self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_movement'));
+    }
+
+    public function testPurchaseOrdersIgnoreLegacyApprovalsAndExposeItemIdentity(): void
+    {
+        [$p, $a] = $this->fixtures();
+        $v = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $body = ['supplier_id' => $v, 'location_id' => $a, 'payment_terms' => 'Net 30', 'items' => [['product_id' => $p, 'quantity' => 3, 'unit_cost' => '1.25']]];
+        $this->call('POST', 'purchase-orders', $body + ['approval_required' => true], 422);
+        $po = $this->call('POST', 'purchase-orders', $body, 201)['data'];
+        $id = $po['id'];
+        self::assertSame('PART-1', $po['items'][0]['sku']);
+        self::assertSame('Brick', $po['items'][0]['name']);
+        self::assertSame('3.75', $po['items'][0]['line_amount']);
+        $em = self::getContainer()->get('doctrine')->getManager();
+        $d = $em->find(\App\Entity\Inventory\Document::class, $id);
+        $d->details['approval_required'] = true;
+        $d->details['approval_status'] = 'pending';
+        $em->flush();
+        self::assertArrayNotHasKey('approval_status', $this->call('GET', "purchase-orders/$id")['data']['details']);
+        $this->call('POST', "purchase-orders/$id/submit", [], 422);
+        $this->call('POST', "purchase-orders/$id/approve", [], 422);
+        $this->call('POST', "purchase-orders/$id/email", ['to' => 'vendor@example.com'], 202);
+        $this->call('POST', "purchase-orders/$id/receive", ['items' => [['id' => 1, 'quantity_to_receive' => 1, 'receiving_location_id' => $a]]]);
+        $preview = $this->call('POST', 'purchase-orders/preview', ['items' => $body['items'], 'tax' => '0.25', 'shipping' => '1.00'])['data'];
+        self::assertSame('5.00', $preview['total']);
+        self::assertSame(1, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
     }
 
     private function call(string $method, string $path, array $body = [], int $expected = 200): array
@@ -291,7 +615,7 @@ final class InventoryApiTest extends WebTestCase
         $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $supplier, 'items' => [['product_id' => $p, 'quantity' => 10]]], 201)['data']['id'];
         $this->call('POST', "purchase-orders/$po/send");
         $receipt = ['items' => [['id' => 1, 'quantity_to_receive' => 4, 'receiving_location_id' => $a]]];
-        self::assertSame('partial', $this->call('POST', "purchase-orders/$po/receive", $receipt)['data']['status']);
+        self::assertSame('partially_received', $this->call('POST', "purchase-orders/$po/receive", $receipt)['data']['status']);
         $receipt['items'][0]['quantity_to_receive'] = 6;
         self::assertSame('received', $this->call('POST', "purchase-orders/$po/receive", $receipt)['data']['status']);
         $transfer = $this->call('POST', 'stock-transfers', ['from_location_id' => $a, 'to_location_id' => $b, 'items' => [['product_id' => $p, 'quantity' => 3]]], 201)['data']['id'];
@@ -330,7 +654,7 @@ final class InventoryApiTest extends WebTestCase
         $this->call('POST', "purchase-orders/$po/receive", ['items' => [['id' => 1, 'quantity_to_receive' => 6, 'receiving_location_id' => $a]]], 422);
         $connection = self::getContainer()->get('doctrine')->getConnection();
         self::assertSame(0, (int) $connection->fetchOne('SELECT COUNT(*) FROM inv_movement'));
-        self::assertSame('sent', $connection->fetchOne('SELECT status FROM inv_document'));
+        self::assertSame('pending_receipt', $connection->fetchOne('SELECT status FROM inv_document'));
     }
 
     public function testUnknownFieldsAreRejected(): void
@@ -409,19 +733,19 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame('partial', $this->call('POST', "orders/$id/refund", ['amount' => '5.00', 'reference' => 'REF-1'])['data']['payment_status']);
     }
 
-    public function testVariantsCategoriesAndWarehouses(): void
+    public function testIndependentProductsCategoriesAndWarehouses(): void
     {
         $category = $this->call('POST', 'categories', ['name' => 'Bricks'], 201)['data']['id'];
         $warehouse = $this->call('POST', 'warehouses', ['name' => 'Main', 'address' => 'One Street'], 201)['data']['id'];
         $location = $this->call('POST', 'locations', ['name' => 'Bin', 'code' => 'B', 'warehouse_id' => $warehouse, 'aisle' => '1'], 201)['data']['id'];
-        $product = $this->call('POST', 'products', ['name' => 'Brick', 'sku' => 'BRICK', 'category_id' => $category, 'options' => ['color' => ['red', 'blue']]], 201)['data']['id'];
-        $variant = $this->call('POST', 'variants', ['parent_id' => $product, 'name' => 'Red brick', 'sku' => 'RED', 'barcode' => '12345', 'attributes' => ['color' => 'red']], 201)['data']['id'];
-        $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'product_variant_id' => $variant, 'location_id' => $location, 'quantity' => 5], 201);
-        $this->call('POST', 'orders', ['customer_name' => 'Buyer', 'location_id' => $location, 'items' => [['product_id' => $product, 'product_variant_id' => $variant, 'quantity' => 2]]], 201);
-        self::assertSame(3, $this->call('GET', "variants/$variant")['data']['stock']);
-        self::assertSame(3, $this->call('GET', "products/$product")['data']['stock']);
+        $product = $this->call('POST', 'products', ['name' => 'Brick', 'sku' => 'BRICK', 'category_id' => $category], 201)['data']['id'];
+        $variant = $this->call('POST', 'products', ['name' => 'Red brick', 'sku' => 'RED', 'barcode' => '12345'], 201)['data']['id'];
+        $this->call('POST', 'stock-adjustments', ['product_id' => $variant, 'location_id' => $location, 'quantity' => 5], 201);
+        $this->call('POST', 'orders', ['customer_name' => 'Buyer', 'location_id' => $location, 'items' => [['product_id' => $variant, 'quantity' => 2]]], 201);
+        self::assertSame(3, $this->call('GET', "products/$variant")['data']['stock']);
+        self::assertSame(0, $this->call('GET', "products/$product")['data']['stock']);
         self::assertSame($warehouse, $this->call('GET', "locations/$location")['data']['warehouse_id']);
-        self::assertSame(1, $this->call('GET', 'products')['meta']['total']);
+        self::assertSame(2, $this->call('GET', 'products')['meta']['total']);
     }
 
     public function testTransferPreparationReservesAndCancellationReleasesStock(): void
@@ -524,7 +848,7 @@ final class InventoryApiTest extends WebTestCase
         $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $supplier, 'items' => [['product_id' => $p, 'quantity' => 10]]], 201)['data']['id'];
         $this->call('POST', "purchase-orders/$po/send");
         $this->call('POST', "purchase-orders/$po/receive", ['items' => [['id' => 1, 'quantity_to_receive' => 5, 'receiving_location_id' => $a]]]);
-        $this->call('POST', "purchase-orders/$po/cancel");
+        $this->call('POST', "purchase-orders/$po/close");
         $order = $this->call('POST', 'orders', ['customer_name' => 'Buyer', 'location_id' => $a, 'items' => [['product_id' => $p, 'quantity' => 4]]], 201)['data']['id'];
         $this->call('POST', "orders/$order/process");
         self::assertSame('processing', $this->call('POST', "orders/$order/ship", ['items' => [['id' => 1, 'quantity' => 2]]])['data']['status']);
@@ -664,7 +988,7 @@ final class InventoryApiTest extends WebTestCase
         $supplier = $this->call('POST', 'suppliers', ['name' => 'No email'], 201)['data']['id'];
         $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $supplier, 'items' => [['product_id' => $p, 'quantity' => 1]]], 201)['data']['id'];
         $this->call('POST', "purchase-orders/$po/send", [], 422);
-        self::assertSame('draft', self::getContainer()->get('doctrine')->getConnection()->fetchOne('SELECT status FROM inv_document WHERE id = ?', [$po]));
+        self::assertSame('pending_receipt', self::getContainer()->get('doctrine')->getConnection()->fetchOne('SELECT status FROM inv_document WHERE id = ?', [$po]));
         self::assertQueuedEmailCount(0);
     }
 
@@ -691,22 +1015,22 @@ final class InventoryApiTest extends WebTestCase
         $this->call('GET', 'dashboard', [], 401);
     }
 
-    public function testDashboardRollsVariantsIntoRootWithoutDoubleCounting(): void
+    public function testDashboardCountsIndependentProductsWithoutDoubleCounting(): void
     {
         [$p, $a] = $this->fixtures();
         $category = $this->call('POST', 'categories', ['name' => 'Bricks'], 201)['data']['id'];
-        $this->call('PATCH', "products/$p", ['category_id' => $category, 'min_stock' => 10, 'options' => ['color' => ['red']]]);
-        $variant = $this->call('POST', 'variants', ['parent_id' => $p, 'name' => 'Red', 'sku' => 'RED', 'attributes' => ['color' => 'red'], 'price' => '2.00', 'cost' => '0.50'], 201)['data']['id'];
+        $this->call('PATCH', "products/$p", ['category_id' => $category, 'min_stock' => 10]);
+        $variant = $this->call('POST', 'products', ['name' => 'Red', 'sku' => 'RED', 'category_id' => $category, 'price' => '2.00', 'cost' => '0.50'], 201)['data']['id'];
         $this->call('POST', 'stock-adjustments', ['product_id' => $p, 'location_id' => $a, 'quantity' => 2], 201);
-        $this->call('POST', 'stock-adjustments', ['product_id' => $p, 'product_variant_id' => $variant, 'location_id' => $a, 'quantity' => 3], 201);
+        $this->call('POST', 'stock-adjustments', ['product_id' => $variant, 'location_id' => $a, 'quantity' => 3], 201);
         $dashboard = $this->call('GET', 'dashboard')['data'];
-        self::assertSame(1, $dashboard['stats']['totalProducts']);
+        self::assertSame(2, $dashboard['stats']['totalProducts']);
         self::assertSame(1, $dashboard['stats']['lowStockProducts']);
         self::assertSame('8.50', $dashboard['stats']['totalValue']);
-        self::assertSame(5, $dashboard['lowStockProducts'][0]['stock']);
+        self::assertSame(2, $dashboard['lowStockProducts'][0]['stock']);
         self::assertSame('8.50', $dashboard['stockByCategory'][0]['value']);
-        self::assertSame(5, $dashboard['reorderSuggestions'][0]['suggested_quantity']);
-        self::assertTrue($dashboard['reorderSuggestions'][0]['has_variants']);
+        self::assertSame(8, $dashboard['reorderSuggestions'][0]['suggested_quantity']);
+        self::assertArrayNotHasKey('has_variants', $dashboard['reorderSuggestions'][0]);
         self::assertSame(5, array_sum(array_column($dashboard['stockMovements'], 'inbound')));
     }
 
@@ -784,7 +1108,7 @@ final class InventoryApiTest extends WebTestCase
         $result = $this->call('POST', 'replenishment/drafts', $body, 201)['data'];
         self::assertSame($result, $this->call('POST', 'replenishment/drafts', $body, 201)['data']);
         $po = $result['purchase_orders'][0];
-        self::assertSame('draft', $po['status']);
+        self::assertSame('pending_receipt', $po['status']);
         self::assertSame('EUR', $po['details']['currency']);
         self::assertSame('4.00', $po['total']);
         self::assertSame(0, $this->call('GET', 'replenishment')['meta']['total']);
@@ -794,7 +1118,7 @@ final class InventoryApiTest extends WebTestCase
         $this->call('POST', "purchase-orders/$id/send");
         $this->call('POST', "purchase-orders/$id/receive", ['items' => [['id' => 1, 'quantity_to_receive' => 2, 'receiving_location_id' => $a]]]);
         self::assertSame(0, $this->call('GET', 'replenishment')['meta']['total']);
-        $this->call('POST', "purchase-orders/$id/cancel");
+        $this->call('POST', "purchase-orders/$id/close");
         self::assertSame(6, $this->call('GET', 'replenishment')['data'][0]['suggested_quantity']);
     }
 
@@ -824,7 +1148,7 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_reorder_batch'));
     }
 
-    public function testReplenishmentUsesReservedQuantityAndPerVariantCatalog(): void
+    public function testReplenishmentUsesReservedQuantityAndIndependentProductCatalog(): void
     {
         [$p, $a, $b] = $this->fixtures();
         $this->call('PATCH', "products/$p", ['min_stock' => 4]);
@@ -837,11 +1161,11 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(2, $row['reserved_quantity']);
         self::assertSame(3, $row['available_quantity']);
         self::assertSame(3, $row['suggested_quantity']);
-        $variant = $this->call('POST', 'variants', ['parent_id' => $p, 'sku' => 'V', 'name' => 'Variant', 'min_stock' => 2, 'attributes' => []], 201)['data']['id'];
+        $variant = $this->call('POST', 'products', ['sku' => 'V', 'name' => 'Independent item', 'min_stock' => 2], 201)['data']['id'];
         $this->call('POST', "products/$variant/suppliers", ['supplier_id' => $supplier], 201);
         $order = $this->call('POST', 'replenishment/drafts', ['request_id' => '00000000-0000-4000-8000-000000000004', 'product_ids' => [$variant]], 201)['data']['purchase_orders'][0];
-        self::assertSame($p, $order['items'][0]['product_id']);
-        self::assertSame($variant, $order['items'][0]['product_variant_id']);
+        self::assertSame($variant, $order['items'][0]['product_id']);
+        self::assertArrayNotHasKey('product_variant_id', $order['items'][0]);
     }
 
     public function testReplenishmentRejectsReusedRequestIdWithDifferentSelection(): void

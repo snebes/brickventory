@@ -235,7 +235,7 @@ useHead({ title: 'Dashboard · Brickventory' })
                 <NuxtLink class="panel detail-section" to="/purchase-orders"
                     ><h2>Open purchase orders</h2>
                     <strong>{{ data.stats.pendingPurchaseOrders }}</strong>
-                    <p>Draft, sent or partially received</p></NuxtLink
+                    <p>Pending receipt or partially received</p></NuxtLink
                 ><NuxtLink class="panel detail-section" to="/stock-transfers?status=shipped"
                     ><h2>Transfers in transit</h2>
                     <strong>{{ data.stats.inTransitTransfers }}</strong>
@@ -380,11 +380,7 @@ useHead({ title: 'Dashboard · Brickventory' })
                             <NuxtLink :to="`/products/${product.id}`">{{ product.name }}</NuxtLink><small
                                 class="dashboard-subline"
                                 >{{ product.sku }} · {{ product.supplier || 'Choose a supplier' }}</small
-                            ><small
-                                >{{ product.suggested_quantity }} units suggested{{
-                                    product.has_variants ? ' · select a variant' : ''
-                                }}</small
-                            >
+                            ><small>{{ product.suggested_quantity }} units suggested</small>
                         </div>
                         <NuxtLink class="button" :to="reorderLink(product)">Prepare order</NuxtLink>
                     </article>

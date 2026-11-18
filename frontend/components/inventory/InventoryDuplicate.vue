@@ -26,7 +26,7 @@ async function duplicate() {
     <section class="panel detail-section">
         <button @click="open = !open">Duplicate product</button>
         <form v-if="open" @submit.prevent="duplicate">
-            <p>The copy starts with no stock, barcode, variants or supplier links.</p>
+            <p>The copy starts with no stock, barcode or supplier links.</p>
             <label>New SKU<input v-model="sku" required maxlength="100" /></label
             ><button :disabled="busy">Create product copy</button>
             <p v-if="error" class="error" role="alert">{{ error }}</p>

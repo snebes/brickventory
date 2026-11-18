@@ -13,7 +13,6 @@ export interface InventoryRecord {
 export interface InventoryLine {
     id?: number
     product_id: number | ''
-    product_variant_id?: number | ''
     quantity: number
     unit_price?: string
     unit_cost?: string
@@ -105,7 +104,7 @@ export const inventoryResources: Record<string, Resource> = {
     products: {
         title: 'Inventory',
         singular: 'Product',
-        description: 'Manage products, variants and stock across your locations.',
+        description: 'Manage products and stock across your locations.',
         columns: ['sku', 'name', 'stock', 'price', 'is_active'],
         fields: [
             name,
@@ -121,27 +120,6 @@ export const inventoryResources: Record<string, Resource> = {
             field('tracking', 'Stock tracking', 'select', { detail: true, options: ['none', 'batch', 'serial'] }),
             field('unit', 'Unit', 'text', { detail: true }),
             field('description', 'Description', 'textarea'),
-            field('options', 'Product options', 'options', { detail: true }),
-            active,
-        ],
-    },
-    variants: {
-        title: 'Variants',
-        singular: 'Variant',
-        description: 'Manage independently stocked product options.',
-        columns: ['sku', 'name', 'parent_id', 'stock', 'price'],
-        fields: [
-            field('parent_id', 'Parent product', 'select', { required: true, resource: 'products' }),
-            name,
-            field('sku', 'SKU', 'text', { required: true }),
-            field('barcode', 'Barcode'),
-            field('attributes', 'Variant options', 'attributes', { detail: true, required: true }),
-            field('min_stock', 'Minimum stock', 'number'),
-            field('reorder_point', 'Reorder point', 'number', { detail: true }),
-            field('max_stock', 'Target stock', 'number', { detail: true }),
-            field('reorder_quantity', 'Fixed reorder quantity (0 uses shortfall)', 'number', { detail: true }),
-            field('price', 'Price', 'money'),
-            field('cost', 'Cost', 'money'),
             active,
         ],
     },
@@ -162,17 +140,11 @@ export const inventoryResources: Record<string, Resource> = {
         ],
     },
     suppliers: {
-        title: 'Suppliers',
-        singular: 'Supplier',
-        description: 'Manage supplier contacts, terms and purchase history.',
-        columns: ['name', 'code', 'email', 'is_active'],
-        fields: [
-            ...contact.filter((f) => f.key !== 'company_name'),
-            ...['address', 'city', 'state', 'zip_code', 'country', 'website'].map((key) =>
-                field(key, key.replaceAll('_', ' '), 'text', { detail: true }),
-            ),
-            field('rating', 'Rating (1–5)', 'number', { detail: true }),
-        ],
+        title: 'Vendors',
+        singular: 'Vendor',
+        description: 'Manage vendor names and purchase history.',
+        columns: ['name'],
+        fields: [name],
     },
     orders: {
         title: 'Orders',
@@ -198,11 +170,13 @@ export const inventoryResources: Record<string, Resource> = {
         description: 'Order from suppliers and receive stock into the right bin.',
         document: true,
         columns: ['number', 'status', 'supplier_id', 'total', 'created_at'],
-        statuses: ['draft', 'sent', 'partial', 'received', 'cancelled'],
+        statuses: ['pending_receipt', 'partially_received', 'received', 'closed'],
         fields: [
-            field('supplier_id', 'Supplier', 'select', { required: true, resource: 'suppliers' }),
-            ...pricing,
-            field('expected_date', 'Expected date', 'date'),
+            field('supplier_id', 'Vendor', 'select', { required: true, resource: 'suppliers' }),
+            ...pricing.filter((f) => f.key !== 'approval_required'),
+            field('payment_terms', 'Terms'),
+            field('location_id', 'Receiving location', 'select', { resource: 'locations' }),
+            field('expected_date', 'Expected receipt date', 'date'),
         ],
     },
     'stock-transfers': {
@@ -263,7 +237,6 @@ export const inventoryResources: Record<string, Resource> = {
         columns: ['product_id', 'location_id', 'quantity', 'type', 'created_at'],
         fields: [
             field('product_id', 'Product', 'select', { required: true, resource: 'products' }),
-            field('product_variant_id', 'Variant', 'select', { resource: 'variants' }),
             field('location_id', 'Location', 'select', { required: true, resource: 'locations' }),
             field('quantity', 'Change in quantity', 'integer', { required: true }),
             field('type', 'Reason type', 'select', { options: ['manual', 'count', 'damage', 'return'] }),
@@ -347,7 +320,6 @@ export const navigation = [
     'stock-audits',
     'cycle-counts',
     'order-returns',
-    'variants',
     'categories',
     'warehouses',
     'locations',

@@ -7,7 +7,6 @@ declare(strict_types=1);
 namespace App\Inventory;
 
 use App\Entity\Inventory\Balance;
-use App\Entity\Inventory\Product;
 use App\Entity\Inventory\Warehouse;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
@@ -27,9 +26,8 @@ final class WarehouseInventory
         $p = $this->inventory->getProduct($productId);
         $rows = [];
         foreach ($this->em->getRepository(Warehouse::class)->findBy([], ['name' => 'ASC']) as $w) {
-            $members = [$p, ...($p->parent ? [] : $this->em->getRepository(Product::class)->findBy(['parent' => $p]))];
             $stock = $reserved = 0;
-            foreach ($this->em->getRepository(Balance::class)->findBy(['product' => $members]) as $balance) {
+            foreach ($this->em->getRepository(Balance::class)->findBy(['product' => $p]) as $balance) {
                 if ($balance->location->warehouse?->id !== $w->id) {
                     continue;
                 }

@@ -22,9 +22,6 @@ onBeforeUnmount(() => dialog.value?.close())
                 Last ordered from {{ product.supplier }}.</span
             ><span v-else> Choose a supplier when preparing your purchase order.</span>
         </p>
-        <p v-if="product.has_variants">
-            This product has variants. Select the variant to replenish before saving the purchase order.
-        </p>
         <p v-if="product.on_order_quantity">{{ product.on_order_quantity }} units are already on order.</p>
         <p v-if="product.reserved_quantity">{{ product.reserved_quantity }} units are reserved for transfers.</p>
         <NuxtLink class="button" to="/replenishment" @click="emit('close')">Review replenishment</NuxtLink>

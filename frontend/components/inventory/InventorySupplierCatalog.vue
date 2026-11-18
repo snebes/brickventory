@@ -95,7 +95,7 @@ async function remove(id: number) {
                     {{
                         productId
                             ? 'Choose a primary supplier and maintain purchasing terms for this SKU.'
-                            : 'Products and variants linked to this supplier.'
+                            : 'Products linked to this supplier.'
                     }}
                 </p>
             </div>
@@ -177,15 +177,10 @@ async function remove(id: number) {
                     <tr v-for="row in data.data" :key="row.id">
                         <td>
                             <NuxtLink
-                                :to="
-                                    productId
-                                        ? `/suppliers/${row.supplier_id}`
-                                        : `/${row.parent_id ? 'variants' : 'products'}/${row.product_id}`
-                                "
+                                :to="productId ? `/suppliers/${row.supplier_id}` : `/products/${row.product_id}`"
                                 >{{
                                     productId ? row.supplier_name : `${row.product_sku} · ${row.product_name}`
-                                }}</NuxtLink
-                            ><small v-if="!row.supplier_active" class="error">Supplier inactive</small>
+                                }}</NuxtLink><small v-if="!row.supplier_active" class="error">Supplier inactive</small>
                         </td>
                         <td>{{ row.supplier_sku || '—' }}</td>
                         <td>{{ row.cost_price }} {{ row.currency }}</td>

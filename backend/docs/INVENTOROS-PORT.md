@@ -40,28 +40,27 @@ decimal arithmetic, and two decimal places. Percent discounts round half up.
 Unsupported document, action, receipt, and line fields return 422.
 
 All lists support `date_from`/`date_to` (inclusive creation dates), `sort_by`
-(`id`, `created_at`, plus `name` for named masters and `sku` for products/variants),
+(`id`, `created_at`, plus `name` for named masters and `sku` for products),
 and `sort_dir` (`asc`/`desc`). Search matches product name/SKU/description/barcode,
 contact name/email/code, location name/code, category/warehouse name, or document
-number. `is_active` filters products, variants, customers, and suppliers.
+number. `is_active` filters products, customers, and suppliers.
 Document lists accept `status`, `customer_id`, and `supplier_id`. Product lists
 accept `category_id`, `low_stock`, `location_id`, and `warehouse_id`. Variant lists
 accept `parent_id`. Location lists accept `warehouse_id`. Stock lists accept
-`product_id` and `location_id` (physical stock-product IDs, including variant IDs).
+`product_id` and `location_id` (physical product IDs).
 
 ## Implemented resources
 
 | Resource | Operations and behavior |
 | --- | --- |
-| `products` | CRUD, SKU/barcode uniqueness, prices/costs, minimum stock, category, options, unit, metadata, activation |
-| `variants` | CRUD with `parent_id`, independent SKU/barcode/stock, validated option attributes |
+| `products` | CRUD, SKU/barcode uniqueness, prices/costs, minimum stock, category, unit, metadata, activation |
 | `categories` | CRUD with parent categories and cycle prevention |
 | `warehouses` | CRUD with address/contact metadata |
 | `locations` | CRUD with warehouse, parent location, aisle/shelf/bin metadata and cycle prevention |
 | `customers` | CRUD, unique optional code, full billing/shipping address fields, company/contact, credit limit, payment terms, currency, metadata |
 | `suppliers` | CRUD, unique optional code, full address/contact fields, website, rating, payment terms, currency, metadata |
 | `orders` | CRUD with atomic open-order line edits, customer snapshots/metadata, taxes, shipping, line/order discounts, payment/refund and shipment history |
-| `purchase-orders` | CRUD, draft supplier/item/date/currency/tax/shipping edits, supplier SKU, partial receipts, partial cancellation |
+| `purchase-orders` | CRUD, safe open-PO edits, stable line IDs, receipt history, supplier SKU, partial receipts, close/reopen |
 | `stock-transfers` | CRUD for drafts, source reservations, shipping metadata, in-transit stock, completion/cancellation |
 | `stock-adjustments` | Create signed adjustments (`manual`, `count`, `damage`, `return`); read manual adjustment history |
 | `stock-audits` | Create count snapshots, complete reconciliation, cancel |
@@ -69,9 +68,7 @@ accept `parent_id`. Location lists accept `warehouse_id`. Stock lists accept
 | `stock-movements`, `stock-balances`, `trace-balances` | Read-only stock ledgers and batch/serial balances |
 
 Unused masters can be deleted; references and stock history protect records from
-deletion. Deactivate masters with `is_active` when history exists. Products with
-variants cannot redefine their options. Duplicate variant attribute combinations
-are rejected. Root product stock includes its variants; variant stock is separate.
+deletion. Deactivate masters with `is_active` when history exists. Each product has its own SKU, stock and purchasing settings. Product variations are no longer supported.
 
 ## Workflows
 
@@ -156,19 +153,14 @@ POST /api/v1/order-returns
 ```
 
 A stock count uses `POST /stock-audits` with `location_id`, optional `notes`, and
-`items: [{product_id, product_variant_id?, quantity, batch?, serials?, expires_at?}]`.
+`items: [{product_id, quantity, batch?, serials?, expires_at?}]`.
 Quantities are absolute physical counts, including zero. Batch counts reconcile
 the named batch; serial counts reconcile the supplied set of units in that batch.
 
-## Variants and traceability
-
-Define product `options`, for example `{"color":["red","blue"]}`. Create a variant
-with `parent_id`, `name`, `sku`, and `attributes: {"color":"red"}`. Lines in orders,
-purchase orders, transfers, counts, and adjustments use the parent `product_id`
-plus `product_variant_id`. A variant belongs to exactly one root product.
+## Traceability
 
 Set product `tracking` to `none` (default), `batch`, or `serial` before creating
-stock history. Variants inherit tracking unless explicitly configured. Tracking
+stock history. Tracking
 cannot change after affected stock movements. Tracked adjustments, order/transfer
 lines, and receipt lines accept `batch`, `serials`, and `expires_at` (`YYYY-MM-DD`).
 Batch mode requires a batch identifier; serial mode requires one unique serial per
@@ -179,11 +171,10 @@ into separate lines. Returns accept only serials actually shipped on that order.
 
 ## Additional endpoints
 
-- `GET /barcode-lookup/{barcode}` finds an active root product or variant.
-- `GET /products/{id}/variants` lists a product's variants.
+- `GET /barcode-lookup/{barcode}` finds an active product.
 - `GET /customers/{id}/orders` lists customer order history.
 - `GET /suppliers/{id}/price-history` paginates purchase-order cost history,
-  including variant, received quantities, supplier SKU, currency, and status.
+  including received quantities, supplier SKU, currency, and status.
 - `POST /products/import` accepts `{"rows":[...product objects...]}`. Upserts by
   SKU; 1–500 rows commit atomically. Variants cannot be overwritten as products.
 - `POST /products/import-csv` accepts multipart field `file`, up to 5 MB/500 rows.
@@ -201,8 +192,7 @@ into separate lines. Returns accept only serials actually shipped on that order.
 ## Compatibility boundaries
 
 The requested domain workflows run in Symfony; this is not an endpoint-for-endpoint
-Laravel replacement. Document lines retain local IDs in JSON, variants use child
-product records with physical stock-product IDs, and several master attributes
+Laravel replacement. Document lines retain local IDs in JSON with physical product IDs, and several master attributes
 remain in `details`. API clients should use the contract above. Approvals are
 explicit per-document flags under the agreed shared-token access model.
 
@@ -248,14 +238,12 @@ it defaults to USD. Product price/cost values are in that base currency. Order m
 is aggregated separately by each document's currency, with base-currency headlines
 and a `stats.byCurrency` breakdown. Currencies are never converted or added together.
 
-Inventory value uses active physical stock at selling prices; variants roll into
-their root product without double-counting valuation. Product counts count roots,
-including inactive products; replenishment includes active roots and explicitly
-configured variants whose projected stock reaches their reorder point. Revenue
+Inventory value uses active product stock at selling prices. Product counts include
+inactive products; replenishment considers each active product independently. Revenue
 covers non-cancelled orders dated in the current UTC calendar
 month. Receivables include all live orders, subtract net recorded payments/refunds,
 and clamp each order at zero so overpayments do not offset other unpaid balances.
-Dead stock is active positive stock on roots at least 90 days old with no outbound
+Dead stock is active positive product stock at least 90 days old with no outbound
 movement in the last 90 days, valued at cost. The stock movement series includes
 all movement types, separates inbound/outbound units, and zero-fills seven UTC days.
 
@@ -273,7 +261,7 @@ idempotency history, but does not delete the purchase orders generated from it.
 The migration has been applied to the configured local database and the isolated
 MariaDB verification database.
 
-Catalog endpoints operate on physical product IDs (a root or variant ID):
+Catalog endpoints operate on product IDs:
 
 - `GET/POST /products/{id}/suppliers`
 - `PATCH/DELETE /products/{id}/suppliers/{linkId}`
@@ -288,13 +276,11 @@ another supplier. Inactive suppliers may remain in the catalog but cannot be use
 by automated replenishment. Catalog cost/currency changes never rewrite historical
 purchase lines or the product's base-currency cost.
 
-Products and variants accept optional `reorder_point`, `max_stock` and
+Products accept optional `reorder_point`, `max_stock` and
 `reorder_quantity`. A missing reorder point falls back to minimum stock. A missing
 target falls back to the reorder point; target must not be lower than the point.
-A zero/missing fixed quantity uses the shortfall. Unconfigured variants are omitted
-from automatic suggestions; configure a variant's minimum/point and supplier before
-using automatic draft creation. Root products with variants require manual variant
-selection and cannot be automatically distributed across variants.
+A zero/missing fixed quantity uses the shortfall. Each product uses its own stock,
+thresholds and supplier catalog.
 
 `GET /replenishment` returns paginated suggestions with `stock`, `reserved_quantity`,
 `available_quantity`, `on_order_quantity`, `projected_quantity`, thresholds, supplier
@@ -342,8 +328,8 @@ point at an application database.
 The continuation adds these authenticated APIs and matching Nuxt controls:
 
 - `POST /products/{id}/duplicate` accepts a new `sku` and optional `name`. Copies
-  product attributes/options/prices, but starts with zero stock and independent
-  barcode, variants, supplier links and attachments.
+  product details/prices, but starts with zero stock and independent
+  barcode, supplier links and attachments.
 - `POST /products/bulk/{price|category|delete|export}` accepts 1–500 unique root
   product `ids`. Category requires `category_id`; price requires `type`
   (`fixed` or `percentage`) and a signed decimal-string `value`. Changes are atomic,
@@ -356,7 +342,7 @@ The continuation adds these authenticated APIs and matching Nuxt controls:
   not reject receiving. These thresholds are inventory settings, not automated
   warehouse-specific purchasing policies.
 - `POST /warehouses/{id}/set-default` selects one workspace default. The Nuxt
-  warehouse selector remembers the browser's selection; inventory, variants,
+  warehouse selector remembers the browser's selection; inventory,
   locations, stock balances, movements and trace lists use it. Product stock in a
   warehouse view is scoped to that warehouse, and its low-stock filter uses local
   thresholds and available quantities. Dashboard and financial lists stay global.
@@ -372,7 +358,7 @@ The continuation adds these authenticated APIs and matching Nuxt controls:
   `is_active`, and optional `next_run_at`. `POST .../{id}/run` runs an active
   schedule immediately without moving its regular due time. Known stock positions
   are selected least-recently-counted first, grouped into location-specific drafts.
-  Batches and variants retain their identities. Previous open drafts prevent work
+  Batches retain their identities. Previous open drafts prevent work
   piling up. Every generated line must be counted and reviewed before stock moves.
 - `GET /shipments` searches/paginates manual and partial order shipments.
   `PATCH /orders/{id}/shipments/{index}` edits carrier/tracking only. Indexes are
@@ -380,8 +366,7 @@ The continuation adds these authenticated APIs and matching Nuxt controls:
   action. `GET /orders/{id}/pick-list` prints outstanding quantities; `GET
   /orders/{id}/shipments/{index}/packing-slip` prints just that shipment's resolved
   quantities and serials, without any prices. Carrier integrations remain separate.
-- `GET`/`POST /products/{id}/serials` lists/registers serials for roots or physical
-  variants; `PATCH /products/{id}/serials/{serialNumber}` updates notes and stocked
+- `GET`/`POST /products/{id}/serials` lists/registers serials for products; `PATCH /products/{id}/serials/{serialNumber}` updates notes and stocked
   availability (`available|reserved|damaged`). Optional `location_id` on registration
   receives exactly one unit through the stock ledger; omission registers identity
   only (`registered`). `GET .../{serialNumber}/history` returns stock movements.
@@ -432,8 +417,7 @@ All routes use the existing shared-token security; no source-file download is ex
 
 Headers include `sku` (required), `name` (required for new products), `description`,
 `price`, `cost`, `barcode`, `min_stock`, `is_active`, `category_id`, `unit`, `tracking`,
-`reorder_point`, `reorder_quantity`, and `max_stock`. SKUs upsert root products; variant
-SKUs are rejected. Counts represent processed CSV rows, including updates, rather
+`reorder_point`, `reorder_quantity`, and `max_stock`. SKUs upsert products, including former variants. Counts represent processed CSV rows, including updates, rather
 than newly created or distinct products. Stock is not imported through these fields.
 
 Each message carries only the job UUID and expected byte checkpoint. It reads at
@@ -499,3 +483,133 @@ Doctrine Messenger consumer under a 256M memory limit, checks all products and t
 redelivery. It leaves uniquely prefixed product fixtures in that dedicated test DB.
 Functional tests also cover bad-batch rollback, duplicate delivery, cancellation,
 resume, malformed headers and visible failure states.
+
+## Name-only vendor workflow
+
+Purchasing step 1 adds `/api/v1/vendors` as the name-only public representation of
+existing supplier records. GET lists/searches vendor names with pagination; GET
+`/{id}` returns one vendor. POST accepts only `{"name":"Vendor name"}` and returns
+201; PATCH/PUT `/{id}` accept the same contract. Names are trimmed, nonblank and at
+most 255 characters. Responses expose only `id` and `name`. DELETE uses existing
+supplier relationship/history guards. Existing IDs remain `supplier_id` on POs and
+catalog links; the existing `/suppliers` API and stored legacy contact/default fields
+remain compatible. Name-only edits never erase legacy data. No schema migration is
+required, and no new vendor contact/currency/default fields are introduced.
+
+Nuxt purchasing uses a searchable Vendor combobox with inline name-only creation.
+The creation drawer is outside the PO form, so saving a vendor cannot submit the
+unfinished PO. Creation selects the vendor and retains PO items/notes. Arbitrary
+unselected text cannot be saved as a vendor ID. Standalone vendor creation/editing
+also has only the name field. Existing PO status/approval/receiving behavior is
+unchanged in this step. New name-only vendors have no stored email recipient;
+provide `to` when emailing a PO, using the existing document-email action.
+
+## Purchase-order receipt lifecycle (step 2)
+
+This supersedes earlier PO status descriptions. New POs immediately have
+`pending_receipt`; receipts derive `partially_received` or `received`. Receiving no
+longer requires sending/emailing first. Sending records `last_sent_at` and queues
+email without changing receipt status. PO approval gates were subsequently removed in step 3.
+
+`POST /purchase-orders/{id}/close` closes the whole PO, or accepts `items: [{id: ...}]`
+to close selected lines, plus optional `reason`. Closed lines retain ordered and
+received quantities but cannot be received or counted as incoming stock. When all
+remaining lines are closed the PO becomes `closed`. Closing a fully received PO
+also makes it closed. `POST .../reopen` clears line closure flags and derives the
+status from received quantities. Neither action changes stock. Lifecycle events
+are retained in `details.lifecycle_history`. Receipts and lifecycle actions use
+existing document/product row locks and transactional stock validation.
+
+Pending-receipt and partially received POs support safe editing as described below. Replenishment creates saved
+pending-receipt POs. Its existing `/replenishment/drafts` route/request IDs remain
+compatible, including normalized statuses in older replay snapshots. Dashboard
+open-PO counts and incoming-stock calculations use only the two receivable states;
+closed lines are excluded from incoming quantities.
+
+`Version20261118030000` updates legacy draft/sent/partial/received records using
+actual received quantities and maps cancelled POs to closed. It preserves items,
+receipts and the original status in metadata. Down maps current statuses back to
+the old vocabulary; it does not reverse receipts or stock movements. No schema
+changes are involved. Functional migration tests verify all five legacy statuses
+and preservation of received quantities without stock changes.
+
+## Purchase-order steps 3–4: approvals and transaction layout
+
+POs no longer accept `approval_required` on creation or support submit/approve/reject
+workflow actions. Legacy PO approval flags are ignored for receipt, editing and email,
+and omitted from PO API representations. Their stored history is preserved. Order,
+transfer, return and stock-count approval/review behavior is unchanged.
+
+POs accept optional `payment_terms` and default `location_id` in addition to their
+existing header fields. Receiving-location references are validated and seed the
+receipt dialog; individual receipts can still choose another bin. PO item views add
+`sku`, `name`, `description` and exact-decimal `line_amount` for the product. These are display fields, not writable line attributes.
+
+`POST /api/v1/purchase-orders/preview` accepts `items`, `tax` and `shipping`, validates
+using the existing PO line/money rules, and returns exact-decimal document totals and
+`line_amounts`. It creates no document or stock movement. The editor debounces preview
+requests and ignores outdated responses. Document-email actions now record PO email
+history and `last_sent_at` within the queue/database transaction; emailing does not
+change receipt status. No schema migration is required for these changes.
+
+
+### Purchase-order safe editing (step 5)
+
+`GET /purchase-orders/{id}` returns an `edit_token`. Every PATCH must include that
+current token; missing/stale tokens return 409 without changing the document. The
+check occurs under the same database row lock used by receipts and close/reopen,
+so an edit cannot overwrite a receipt or another saved edit. Clients should retain
+unsaved input and reload/review the latest PO before retrying.
+
+Send existing line `id` values on edits. Omitted unreceived/open lines are removed;
+new lines omit `id` and receive monotonically increasing IDs. IDs are never
+renumbered or reused. Received/closed lines cannot be removed; their identity,
+tracking and pricing cannot change. Received line quantities can change only to
+an integer at least as large as the received quantity. Closed lines stay immutable.
+Vendor, currency, tax and shipping are locked after any receipt. Dates, payment
+terms, default receiving location and memo remain editable. Received and closed
+POs are read-only. Status and totals are recalculated; editing creates no stock
+movement and preserves receipt history. New receipt history includes currency,
+product identity and unit cost at receipt time. Existing history is retained.
+No schema migration is required for this step.
+
+
+## Product variation removal
+
+The catalog is flat. `/variants` and `/products/{id}/variants` are removed (404).
+Product `options`, `attributes`, and `parent_id`, plus transaction-line and adjustment
+`product_variant_id` inputs, are rejected. Every item uses a single `product_id`.
+Existing former variants remain available through `/products/{id}` with their original
+IDs, SKUs, barcodes, supplier catalogs, serials, balances and movements. Inventory,
+warehouse totals, exports, dashboard counts and replenishment operate independently
+per product; parent stock no longer includes child stock.
+
+Migration `Version20261118195439` copies inherited tracking/category settings to former
+variants, archives their former relationship/attributes under `_legacy_variation`,
+and clears their parent association. That archive and retired option fields are hidden
+from API views. The legacy nullable database column is retained for compatibility;
+no application input creates a product hierarchy. Historical documents are kept intact
+in storage and resolved to their physical product ID in API views and operational
+workflows, including partially received PO editing. The migration changes no stock
+movements or document history. Rollback is intentionally blocked because subsequent
+independent product transactions make restoring the hierarchy ambiguous.
+
+
+## Purchase-order item lookup
+
+`GET /api/v1/purchase-orders/items` is an authenticated, read-only, paginated lookup.
+It accepts `search` (max 255), optional `supplier_id` and three-letter `currency`,
+`page` and `per_page` (1–100, default 20). Search matches SKU, name and the selected
+vendor's catalog SKU case-insensitively; vendor-SKU matches never leak across other
+vendor catalogs. Percent/underscore search characters are literal. Active products
+remain selectable without a supplier link. Responses include `id`, `sku`, `name`,
+`supplier_sku`, `is_active`, `default_rate`, and `rate_source` (`vendor` or `item`).
+Vendor cost defaults apply only when catalog currency matches the requested PO
+currency; otherwise product cost is returned without currency conversion. Omitted
+currency uses the application's configured inventory currency.
+
+An optional comma-separated `ids` resolves up to 500 selected products in one request,
+including inactive items already on historical POs. This supports vendor/currency
+changes without fetching each item individually. Query validation returns 422;
+unknown suppliers return 404. The lookup creates no records or stock movements and
+responses are not cached. No database migration is required.

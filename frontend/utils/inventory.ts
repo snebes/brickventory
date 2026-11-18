@@ -1,3 +1,4 @@
+import { purchaseOrderLines } from '~/shared/purchaseOrders'
 import type { Field, InventoryRecord } from '~/shared/inventory'
 
 export function errorMessage(error: any): string {
@@ -41,8 +42,7 @@ export function formValues(fields: Field[], record?: InventoryRecord): Record<st
                           : field.key === 'tracking'
                             ? 'none'
                             : ''
-            if (['json', 'options', 'attributes'].includes(field.type || ''))
-                value = value ? JSON.stringify(value, null, 2) : ''
+            if (['json'].includes(field.type || '')) value = value ? JSON.stringify(value, null, 2) : ''
             if (field.type === 'serials') value = Array.isArray(value) ? value.join('\n') : value
             return [field.key, value]
         }),
@@ -56,7 +56,7 @@ export function formPayload(fields: Field[], values: Record<string, any>): Recor
             if (field.required) throw new Error(`${field.label} is required.`)
             continue
         }
-        if (['json', 'options', 'attributes'].includes(field.type || '')) {
+        if (['json'].includes(field.type || '')) {
             try {
                 result[field.key] = JSON.parse(value)
             } catch {
@@ -81,7 +81,8 @@ export function formPayload(fields: Field[], values: Record<string, any>): Recor
 }
 export function canEdit(resource: string, record: InventoryRecord): boolean {
     if (['orders'].includes(resource)) return ['pending', 'processing'].includes(record.status || '')
-    if (['purchase-orders', 'stock-transfers'].includes(resource)) return record.status === 'draft'
+    if (resource === 'purchase-orders') return ['pending_receipt', 'partially_received'].includes(record.status || '')
+    if (['stock-transfers'].includes(resource)) return record.status === 'draft'
     return ![
         'stock-audits',
         'order-returns',
@@ -94,7 +95,7 @@ export function canEdit(resource: string, record: InventoryRecord): boolean {
 export function workflowActions(resource: string, record: InventoryRecord): string[] {
     const state = record.status || ''
     const approval = record.details?.approval_status
-    if (approval === 'pending') return ['approve', 'reject', 'cancel']
+    if (resource !== 'purchase-orders' && approval === 'pending') return ['approve', 'reject', 'cancel']
     if (resource === 'orders' && state === 'processing' && record.items?.some((line) => line.shipped_quantity > 0))
         return ['ship']
     if (resource === 'orders')
@@ -113,9 +114,10 @@ export function workflowActions(resource: string, record: InventoryRecord): stri
         return (
             (
                 {
-                    draft: ['send', 'cancel', 'submit'],
-                    sent: ['receive', 'cancel'],
-                    partial: ['receive', 'cancel'],
+                    pending_receipt: ['receive', 'close'],
+                    partially_received: ['receive', 'close'],
+                    received: ['close'],
+                    closed: ['reopen'],
                 } as Record<string, string[]>
             )[state] || []
         )
@@ -139,7 +141,8 @@ export function workflowActions(resource: string, record: InventoryRecord): stri
     return []
 }
 
-export function linePayload(resource: string, lines: any[]): any[] {
+export function linePayload(resource: string, lines: any[], preserveIds = false): any[] {
+    if (resource === 'purchase-orders') lines = purchaseOrderLines(lines)
     if (!lines.length) throw new Error('Add at least one line item.')
     return lines.map((line) => {
         if (!Number.isInteger(Number(line.product_id)) || Number(line.product_id) < 1)
@@ -147,7 +150,10 @@ export function linePayload(resource: string, lines: any[]): any[] {
         if (!Number.isInteger(Number(line.quantity)) || Number(line.quantity) < (resource === 'stock-audits' ? 0 : 1))
             throw new Error('Enter a valid whole-number quantity on every line.')
         const result: Record<string, any> = { product_id: Number(line.product_id), quantity: Number(line.quantity) }
-        if (line.product_variant_id) result.product_variant_id = Number(line.product_variant_id)
+        if (preserveIds && line.id != null) {
+            if (!Number.isSafeInteger(line.id) || line.id < 1) throw new Error('Invalid purchase-order line ID.')
+            result.id = line.id
+        }
         for (const key of ['batch', 'expires_at']) if (line[key]) result[key] = line[key]
         const serials = String(line.serialText ?? '')
             .split(/\r?\n/)
@@ -164,6 +170,13 @@ export function linePayload(resource: string, lines: any[]): any[] {
             for (const key of ['tax', 'discount_type', 'discount_value'])
                 if (line[key] !== '' && line[key] != null) result[key] = String(line[key])
         if (resource === 'purchase-orders' && line.supplier_sku) result.supplier_sku = line.supplier_sku
+        if (resource === 'purchase-orders' && preserveIds && line.id != null) {
+            // An explicit empty value clears editable metadata instead of retaining the old value.
+            result.supplier_sku = line.supplier_sku || ''
+            result.batch = line.batch || ''
+            result.serials = serials
+            result.expires_at = line.expires_at || null
+        }
         return result
     })
 }
@@ -172,7 +185,6 @@ export function referenceResource(resource: string, key: string): string | undef
     return (
         {
             product_id: 'products',
-            product_variant_id: 'variants',
             customer_id: 'customers',
             supplier_id: 'suppliers',
             warehouse_id: 'warehouses',
@@ -181,7 +193,7 @@ export function referenceResource(resource: string, key: string): string | undef
             from_location_id: 'locations',
             to_location_id: 'locations',
             order_id: 'orders',
-            parent_id: resource === 'variants' ? 'products' : resource,
+            parent_id: resource,
         } as Record<string, string>
     )[key]
 }

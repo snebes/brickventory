@@ -23,7 +23,7 @@ const entries = ref(
     (props.record.items || []).map((line) => ({
         ...line,
         selectedQuantity: props.action === 'ship' ? Math.max(0, line.quantity - (line.shipped_quantity || 0)) : 0,
-        location: '',
+        location: props.resource === 'purchase-orders' ? props.record.details?.location_id || '' : '',
         serialText: '',
     })),
 )
@@ -43,7 +43,7 @@ async function submit() {
                 ...(values.reference ? { reference: values.reference } : {}),
                 ...(values.method ? { method: values.method } : {}),
             }
-        if (props.action === 'reject' && values.reason) body.reason = values.reason
+        if (['reject', 'close'].includes(props.action) && values.reason) body.reason = values.reason
         if (isMail.value)
             body = {
                 ...(values.to ? { to: values.to } : {}),
@@ -94,6 +94,7 @@ async function submit() {
     }
 }
 function maximum(line: any) {
+    if (isReceipt.value && line.closed) return 0
     return isReceipt.value
         ? line.quantity - (line.received_quantity || 0)
         : isShipment.value
@@ -123,12 +124,15 @@ function maximum(line: any) {
                 ><label>Reference<input v-model="values.reference" /></label
                 ><label>Method<input v-model="values.method" placeholder="Bank transfer, cash…" /></label>
             </div>
-            <label v-if="action === 'reject'">Reason<textarea v-model="values.reason" /></label>
+            <label v-if="['reject', 'close'].includes(action)">Reason<textarea v-model="values.reason" /></label>
             <div v-if="isMail" class="form-grid">
                 <label>To (leave blank for contact on file)<input v-model="values.to" type="email" /></label
                 ><label>CC (comma-separated)<input v-model="values.cc" /></label
                 ><label class="wide">Message<textarea v-model="values.message" maxlength="4000" /></label>
             </div>
+            <p v-if="action === 'close'">
+                Closing stops further receipts of remaining quantities. Existing receipts and stock are preserved.
+            </p>
             <div v-if="action === 'ship'" class="form-grid">
                 <label>Tracking number<input v-model="values.tracking_number" /></label
                 ><label>Carrier<input v-model="values.carrier" /></label>
