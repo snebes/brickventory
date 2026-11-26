@@ -40,8 +40,7 @@ function delimiter(text: string): '\t' | ',' {
     }
     return tabs ? '\t' : ','
 }
-export function parsePurchaseOrderPaste(source: string): PurchaseOrderPasteRow[] {
-    if (source.length > 1000000) throw new Error('Paste no more than 1 MB of item data at once.')
+export function parsePurchaseOrderPaste(source: string, rateLabel = 'Rate'): PurchaseOrderPasteRow[] {
     const text = source.replace(/^\uFEFF/, ''),
         separator = delimiter(text)
     const records: { cells: string[]; sourceRow: number }[] = []
@@ -60,7 +59,6 @@ export function parsePurchaseOrderPaste(source: string): PurchaseOrderPasteRow[]
         cell()
         if (cells.some((value) => value !== '')) records.push({ cells, sourceRow: startRow })
         cells = []
-        if (records.length > 501) throw new Error('Paste no more than 500 item rows at once.')
     }
     for (let i = 0; i < text.length; i++) {
         const char = text[i]!
@@ -96,21 +94,22 @@ export function parsePurchaseOrderPaste(source: string): PurchaseOrderPasteRow[]
         first?.length === 3 &&
         first[0] === 'item' &&
         ['quantity', 'qty'].includes(first[1]!) &&
-        ['rate', 'unit cost'].includes(first[2]!)
+        ['rate', 'unit cost', 'unit price', 'unit_price', 'price'].includes(first[2]!)
     )
         records.shift()
     if (!records.length) throw new Error('Paste at least one item row.')
-    if (records.length > 500) throw new Error('Paste no more than 500 item rows at once.')
     return records.map(({ cells, sourceRow }) => {
         if (cells.length !== 3)
-            throw new Error(`Row ${sourceRow}: expected 3 columns (Item, Quantity, Rate), found ${cells.length}.`)
+            throw new Error(
+                `Row ${sourceRow}: expected 3 columns (Item, Quantity, ${rateLabel}), found ${cells.length}.`,
+            )
         return { sourceRow, item: cells[0]!, quantity: cells[1]!, rate: cells[2]! }
     })
 }
-export function purchaseOrderPasteText(rows: PurchaseOrderPasteRow[]): string {
+export function purchaseOrderPasteText(rows: PurchaseOrderPasteRow[], rateLabel = 'Rate'): string {
     const quote = (value: string) => (/[\t\r\n"]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value)
     return [
-        'Item\tQuantity\tRate',
+        `Item\tQuantity\t${rateLabel}`,
         ...rows.map((row) => [row.item, row.quantity, row.rate].map(quote).join('\t')),
     ].join('\n')
 }
@@ -122,8 +121,6 @@ export function appendPurchaseOrderPaste(
     const kept = purchaseOrderLines(existing)
     if (!results.length || results.some((row) => !row.valid || !row.item || row.quantity == null || row.rate == null))
         throw new Error('Validate and correct every pasted row before appending.')
-    if (kept.length + results.length > 500)
-        throw new Error(`This purchase order has room for ${Math.max(0, 500 - kept.length)} more lines.`)
     const added = results.map((row) => ({
         product_id: row.item!.id,
         sku: row.item!.sku,
@@ -137,5 +134,5 @@ export function appendPurchaseOrderPaste(
         _entryKey: nextKey++,
     }))
     const lines = [...kept, ...added]
-    return lines.length < 500 ? [...lines, emptyPurchaseOrderLine(nextKey)] : lines
+    return [...lines, emptyPurchaseOrderLine(nextKey)]
 }

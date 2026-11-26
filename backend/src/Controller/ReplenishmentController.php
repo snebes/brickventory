@@ -76,6 +76,6 @@ final class ReplenishmentController extends AbstractController
     #[Route('/replenishment/drafts', methods: ['POST'], priority: 20)]
     public function drafts(#[MapRequestPayload(acceptFormat: 'json', serializationContext: ['allow_extra_attributes' => false])] ReorderDraftPayload $payload, ReplenishmentService $replenishment): JsonResponse
     {
-        return $this->json(['data' => $replenishment->createDrafts(strtolower($payload->request_id), $payload->product_ids, $payload->expected)], 201);
+        return $this->json(['data' => $replenishment->createDrafts(strtolower($payload->request_id), $payload->product_ids, $payload->expected, $payload->vendor_numbers)], 201);
     }
 }

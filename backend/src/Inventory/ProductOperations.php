@@ -28,7 +28,7 @@ final class ProductOperations
         return $this->transaction(function () use ($id, $data) {
             $source = $this->inventory->get('products', $id);
             $this->em->refresh($source, LockMode::PESSIMISTIC_WRITE);
-            $body = array_intersect_key($source->details, array_flip(['unit', 'metadata', 'tracking', 'reorder_point', 'reorder_quantity', 'max_stock']));
+            $body = array_intersect_key($source->details, array_flip(['unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock']));
             $body += ['sku' => $data['sku'] ?? '', 'name' => $data['name'] ?? $source->name.' (copy)', 'description' => $source->description, 'price' => $source->price, 'cost' => $source->cost, 'min_stock' => $source->minStock, 'is_active' => $source->isActive];
             if ($source->category) {
                 $body['category_id'] = $source->category->id;
@@ -67,12 +67,13 @@ final class ProductOperations
                     $this->inventory->update('products', $p->id, ['category_id' => $data['category_id'] ?? throw new UnprocessableEntityHttpException('Choose a category.')]);
                 } else {
                     $value = $data['value'] ?? '';
-                    if (!preg_match('/^-?\d{1,10}(?:\.\d{1,2})?$/D', $value) || !in_array($data['type'] ?? '', ['fixed', 'percentage'], true)) {
+                    if (!in_array($data['type'] ?? '', ['fixed', 'percentage'], true)) {
                         throw new UnprocessableEntityHttpException('Choose fixed or percentage and a signed decimal value.');
                     }
+                    $value = DecimalAmount::input($value, true);
                     $price = BigDecimal::of($p->price);
-                    $delta = 'fixed' === $data['type'] ? BigDecimal::of($value) : $price->multipliedBy($value)->dividedBy(100, 2, RoundingMode::HalfUp);
-                    $next = $price->plus($delta)->toScale(2, RoundingMode::HalfUp);
+                    $delta = 'fixed' === $data['type'] ? BigDecimal::of($value) : $price->multipliedBy($value)->dividedBy(100, 4, RoundingMode::HalfUp);
+                    $next = $price->plus($delta)->toScale(4, RoundingMode::HalfUp);
                     $this->inventory->update('products', $p->id, ['price' => $this->money->money($next->isNegative() ? '0' : (string) $next)]);
                 }
             }

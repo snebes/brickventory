@@ -14,6 +14,9 @@ trait TransactionalInventory
     private function transaction(callable $work): mixed
     {
         $this->em = $this->registry->getManager();
+        if (!$this->em->isOpen()) {
+            $this->em = $this->registry->resetManager();
+        }
         $nested = $this->em->getConnection()->isTransactionActive();
         for ($attempt = 1;; ++$attempt) {
             try {

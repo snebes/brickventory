@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayDecimal } from '~/shared/decimal'
 import type { InventoryRecord } from '~/shared/inventory'
 import { draftRequest, type ReplenishmentRow } from '~/shared/replenishment'
 import { errorMessage } from '~/utils/inventory'
@@ -27,6 +28,15 @@ const selection = computed(() => Object.values(selected.value)),
     dialog = ref<HTMLDialogElement>(),
     reviewed = ref<ReplenishmentRow[]>([]),
     requestId = ref('')
+const vendorNumbers = ref<Record<string, string>>({})
+const vendorGroups = computed(() => [
+    ...new Map(
+        reviewed.value.map((row) => [
+            `${row.supplier_id}:${row.currency}`,
+            { key: `${row.supplier_id}:${row.currency}`, name: row.supplier, currency: row.currency },
+        ]),
+    ).values(),
+])
 const created = ref<InventoryRecord[]>([])
 function applyFilters() {
     page.value = 1
@@ -46,6 +56,7 @@ function toggle(row: ReplenishmentRow, checked: boolean) {
 }
 function review() {
     reviewed.value = selection.value.map((row) => ({ ...row }))
+    vendorNumbers.value = {}
     requestId.value = crypto.randomUUID()
     error.value = ''
     dialog.value?.showModal()
@@ -62,7 +73,7 @@ async function createDrafts() {
     try {
         const result = await api.request<{ data: { purchase_orders: InventoryRecord[] } }>('replenishment/drafts', {
             method: 'POST',
-            body: draftRequest(reviewed.value, requestId.value),
+            body: draftRequest(reviewed.value, requestId.value, vendorNumbers.value),
         })
         created.value = result.data.purchase_orders
         selected.value = {}
@@ -103,7 +114,7 @@ useHead({ title: 'Replenishment · Brickventory' })
             <h2>{{ created.length }} purchase {{ created.length === 1 ? 'order' : 'orders' }} created</h2>
             <div v-for="order in created" :key="order.id" class="history-row">
                 <NuxtLink :to="`/purchase-orders/${order.id}`">{{ order.number }}</NuxtLink><span
-                    >{{ order.total }} {{ order.details?.currency }}</span
+                    >{{ displayDecimal(order.total) }} {{ order.details?.currency }}</span
                 ><span class="badge">Pending receipt</span>
             </div>
             <p>Orders are pending receipt. Emailing them to the vendor is optional.</p>
@@ -169,7 +180,7 @@ useHead({ title: 'Replenishment · Brickventory' })
                             <td>{{ row.projected_quantity }}</td>
                             <td>{{ row.reorder_point }} / {{ row.max_stock }}</td>
                             <td>{{ row.suggested_quantity }}</td>
-                            <td>{{ row.unit_cost }} {{ row.currency || '' }}</td>
+                            <td>{{ displayDecimal(row.unit_cost) }} {{ row.currency || '' }}</td>
                             <td>
                                 <small v-if="row.blocked_reason">{{ row.blocked_reason }}</small><NuxtLink
                                     class="dashboard-subline"
@@ -206,6 +217,22 @@ useHead({ title: 'Replenishment · Brickventory' })
                     One purchase order is created per supplier and currency. Confirm quantities and unit costs before
                     continuing.
                 </p>
+                <div class="form-grid">
+                    <label
+                        v-for="(group, index) in vendorGroups"
+                        :key="group.key"
+                        :for="`reorder-vendor-number-${index}`"
+                    >
+                        Vendor # for {{ group.name }} ({{ group.currency }})
+                        <input
+                            :id="`reorder-vendor-number-${index}`"
+                            v-model="vendorNumbers[group.key]"
+                            required
+                            maxlength="255"
+                            :disabled="busy"
+                        />
+                    </label>
+                </div>
                 <div class="table-viewport">
                     <table>
                         <thead>
@@ -221,7 +248,7 @@ useHead({ title: 'Replenishment · Brickventory' })
                                 <td>{{ row.sku }} · {{ row.name }}</td>
                                 <td>{{ row.supplier }}</td>
                                 <td>{{ row.suggested_quantity }}</td>
-                                <td>{{ row.unit_cost }} {{ row.currency }}</td>
+                                <td>{{ displayDecimal(row.unit_cost) }} {{ row.currency }}</td>
                             </tr>
                         </tbody>
                     </table>

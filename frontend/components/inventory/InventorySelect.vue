@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InventoryLocationSelect from './InventoryLocationSelect.vue'
 import type { InventoryRecord } from '~/shared/inventory'
 import { errorMessage } from '~/utils/inventory'
 const props = defineProps<{
@@ -12,6 +13,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [number | ''] }>()
 const api = useInventoryApi()
+const resourceLabel = computed(() =>
+    ({ 'stock-posting': 'locations' } as Record<string, string>)[props.resource] || props.resource.replaceAll('-', ' '),
+)
+function optionLabel(row: InventoryRecord) {
+    if (props.skuOnly) return row.sku || `#${row.id}`
+    const name = [row.sku || row.number || row.code, row.name || `#${row.id}`].filter(Boolean).join(' ')
+    return props.resource === 'stock-posting' ? row.warehouse_name || row.name || name : name
+}
 const search = ref(''),
     page = ref(1),
     total = ref(0),
@@ -21,6 +30,10 @@ const rows = ref<InventoryRecord[]>([]),
     selected = ref<InventoryRecord>()
 let generation = 0
 async function load() {
+    if (props.resource === 'locations') {
+        ++generation
+        return
+    }
     const current = ++generation
     loading.value = true
     error.value = ''
@@ -35,8 +48,11 @@ async function load() {
             rows.value = result.data
             total.value = result.meta.total
         }
-        if (props.modelValue && !rows.value.some((row) => row.id === Number(props.modelValue)))
-            selected.value = (await api.get(props.resource, Number(props.modelValue))).data
+        const id = Number(props.modelValue)
+        if (id && !result.data.some((row) => row.id === id)) {
+            const option = (await api.get(props.resource, id)).data
+            if (current === generation && Number(props.modelValue) === id) selected.value = option
+        }
     } catch (cause) {
         if (current === generation) error.value = errorMessage(cause)
     } finally {
@@ -58,11 +74,19 @@ function searchOptions() {
 }
 </script>
 <template>
-    <div class="lookup">
+    <InventoryLocationSelect
+        v-if="resource === 'locations'"
+        :id="id"
+        :model-value="modelValue"
+        :required="required"
+        :disabled="disabled"
+        @update:model-value="emit('update:modelValue', $event)"
+    />
+    <div v-else class="lookup">
         <div class="lookup-search">
             <input
                 v-model="search"
-                :aria-label="`Search ${resource}`"
+                :aria-label="`Search ${resourceLabel}`"
                 type="search"
                 placeholder="Search…"
                 :disabled="disabled"
@@ -83,20 +107,12 @@ function searchOptions() {
                 )
             "
         >
-            <option value="">Select {{ resource.replaceAll('-', ' ') }}</option>
+            <option value="">Select {{ resourceLabel }}</option>
             <option v-if="selected && !rows.some((row) => row.id === selected?.id)" :value="selected.id">
-                {{
-                    skuOnly
-                        ? selected.sku || `#${selected.id}`
-                        : `${selected.sku || selected.number || ''} ${selected.name || `#${selected.id}`}`
-                }}
+                {{ optionLabel(selected) }}{{ selected.is_selectable === false ? ' (inactive)' : '' }}
             </option>
             <option v-for="row in rows" :key="row.id" :value="row.id">
-                {{
-                    skuOnly
-                        ? row.sku || `#${row.id}`
-                        : `${row.sku || row.number || row.code || ''} ${row.name || `#${row.id}`}`
-                }}
+                {{ optionLabel(row) }}
             </option>
         </select>
         <div v-if="total > 20" class="lookup-pages">

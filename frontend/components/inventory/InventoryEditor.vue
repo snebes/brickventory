@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PurchaseOrderEditorFields from './PurchaseOrderEditorFields.vue'
 import PurchaseOrderItems from './PurchaseOrderItems.vue'
+import SalesOrderItems from './SalesOrderItems.vue'
 import { emptyPurchaseOrderLine } from '~/shared/purchaseOrders'
 import { inventoryResources, type InventoryRecord, type InventoryLine } from '~/shared/inventory'
 import { formValues, formPayload, linePayload, errorMessage, canEdit } from '~/utils/inventory'
@@ -16,24 +17,31 @@ const { data: record, error: loadError } = await useAsyncData(
 )
 if (record.value && !canEdit(props.resource, record.value))
     throw createError({ statusCode: 409, statusMessage: 'This record can no longer be edited.' })
+const hasReceipts = computed(
+    () => (record.value?.items || []).some((l) => l.received_quantity > 0) || !!record.value?.details?.receipts?.length,
+)
 const fields = computed(() =>
     config.fields.filter(
         (field) =>
             !props.id ||
             (props.resource === 'orders'
-                ? !['location_id', 'approval_required'].includes(field.key)
+                ? !['approval_required'].includes(field.key)
                 : props.resource === 'purchase-orders'
                   ? field.key !== 'approval_required'
                   : props.resource === 'stock-transfers'
                     ? field.key === 'notes'
                     : true),
+    ).map((field) =>
+        field.key === 'stock_location_id' && (hasReceipts.value || !!record.value?.details?.shipments?.length) && !record.value?.stock_location_id
+            ? { ...field, required: false }
+            : field,
     ),
 )
 const values = ref(formValues(fields.value, record.value || undefined))
-if (props.resource === 'purchase-orders' && !props.id && !values.value.order_date)
+if (['purchase-orders', 'orders'].includes(props.resource) && !props.id && !values.value.order_date)
     values.value.order_date = new Date().toISOString().slice(0, 10)
 const lines = ref<InventoryLine[]>(
-    (record.value?.items || []).map((line) => ({ ...line, serialText: (line.serials || []).join('\n') })),
+    (record.value?.items || []).map((line) => ({ ...line })),
 )
 // A dashboard suggestion opens a reviewable draft; it never creates stock or a PO automatically.
 const route = useRoute()
@@ -49,7 +57,7 @@ if (!props.id && props.resource === 'purchase-orders') {
         quantity <= 1000000000
     ) {
         const unitCost =
-            typeof route.query.unit_cost === 'string' && /^\d{1,10}(?:\.\d{1,2})?$/.test(route.query.unit_cost)
+            typeof route.query.unit_cost === 'string' && /^\d{1,10}(?:\.\d{1,10})?$/.test(route.query.unit_cost)
                 ? route.query.unit_cost
                 : '0.00'
         lines.value = [
@@ -57,7 +65,6 @@ if (!props.id && props.resource === 'purchase-orders') {
                 product_id: productId,
                 quantity,
                 unit_price: unitCost,
-                serialText: '',
             },
         ]
         if (Number.isSafeInteger(supplierId) && supplierId > 0) values.value.supplier_id = supplierId
@@ -65,13 +72,15 @@ if (!props.id && props.resource === 'purchase-orders') {
             values.value.currency = route.query.currency
     }
 }
-if (props.resource === 'purchase-orders') {
-    lines.value = lines.value.map((line, index) => ({ ...line, _entryKey: index, _manualRate: !!line.id }))
-    if (lines.value.length < 500) lines.value.push(emptyPurchaseOrderLine(lines.value.length))
+if (['purchase-orders', 'orders'].includes(props.resource)) {
+    lines.value = lines.value.map((line, index) => ({
+        ...line,
+        _entryKey: index,
+        _manualRate: !!line.id,
+        _originalQuantity: line.quantity,
+    }))
+    lines.value.push(emptyPurchaseOrderLine(lines.value.length))
 }
-const hasReceipts = computed(
-    () => (record.value?.items || []).some((l) => l.received_quantity > 0) || !!record.value?.details?.receipts?.length,
-)
 const poAmounts = ref<string[]>([])
 const poLookupBusy = ref(false)
 const busy = ref(false),
@@ -91,27 +100,23 @@ async function save() {
                     ? lines.value
                           .filter((line) => line.quantity > 0)
                           .map((line) => {
-                              if (!line.receiving_location_id)
+                              if (!line.receiving_stock_location_id)
                                   throw new Error('Choose a receiving location for each return.')
                               return {
                                   id: line.id,
                                   quantity: Number(line.quantity),
-                                  receiving_location_id: Number(line.receiving_location_id),
-                                  ...(line.batch ? { batch: line.batch } : {}),
-                                  ...(line.serialText
-                                      ? {
-                                            serials: line.serialText
-                                                .split(/\r?\n/)
-                                                .map((s: string) => s.trim())
-                                                .filter(Boolean),
-                                        }
-                                      : {}),
+                                  receiving_stock_location_id: Number(line.receiving_stock_location_id),
                               }
                           })
-                    : linePayload(props.resource, lines.value, props.resource === 'purchase-orders' && !!props.id)
+                    : linePayload(
+                          props.resource,
+                          lines.value,
+                          ['purchase-orders', 'orders'].includes(props.resource) && !!props.id,
+                      )
         if (props.resource === 'orders' && !body.customer_id && !body.customer_name)
             throw new Error('Choose a customer or enter a customer name.')
-        if (props.resource === 'purchase-orders' && props.id) body.edit_token = record.value?.edit_token
+        if (['purchase-orders', 'orders'].includes(props.resource) && props.id)
+            body.edit_token = record.value?.edit_token
         const result = props.id
             ? await api.update(props.resource, Number(props.id), body)
             : await api.create(props.resource, body)
@@ -152,7 +157,24 @@ async function save() {
                 :has-receipts="hasReceipts"
                 @amounts="poAmounts = $event"
                 :disabled="busy"
-            /><InventoryFields v-else v-model="values" :fields="fields" :disabled="busy" /><InventoryReturnLines
+            /><InventoryFields
+                v-else
+                v-model="values"
+                :fields="fields"
+                :locked="
+                    resource === 'orders' && record?.details?.shipments?.length
+                        ? [
+                              'customer_id',
+                              'customer_name',
+                              'customer_email',
+                              'customer_address',
+                              'currency',
+                              'stock_location_id',
+                          ]
+                        : []
+                "
+                :disabled="busy"
+            /><InventoryReturnLines
                 v-if="resource === 'order-returns'"
                 v-model="lines"
                 :order-id="values.order_id"
@@ -165,14 +187,19 @@ async function save() {
                 :supplier-id="values.supplier_id"
                 :currency="values.currency"
                 :disabled="busy"
-            /><InventoryLines v-else-if="config.document" v-model="lines" :resource="resource" :disabled="busy" />
+            /><SalesOrderItems v-else-if="resource === 'orders'" v-model="lines" :location-id="Number(values.stock_location_id) || undefined" :disabled="busy" /><InventoryLines
+                v-else-if="config.document"
+                v-model="lines"
+                :resource="resource"
+                :disabled="busy"
+            />
             <details v-if="resource === 'purchase-orders'" class="po-additional">
                 <summary>Additional information</summary>
                 <label>Memo<textarea v-model="values.notes" :disabled="busy" /></label>
             </details>
             <p v-if="resource === 'purchase-orders' && hasReceipts" class="muted">
-                Received lines keep their item, rate and tracking information. Quantities must cover received units.
-                Vendor, currency, tax and shipping are locked.
+                Received lines keep their item identity. Quantity and rate can change; quantities must
+                cover received units. Vendor, currency, tax, shipping and location are locked.
             </p>
             <p v-if="error" class="error" role="alert">
                 {{ error }}

@@ -1,6 +1,3 @@
 <script setup lang="ts">
-import InventoryEditor from '~/components/inventory/InventoryEditor.vue'
-const route = useRoute()
-if (!/^\d+$/.test(String(route.params.id))) throw createError({ statusCode: 404, statusMessage: 'Record not found.' })
+await navigateTo(`/locations/${useRoute().params.id}/edit`, { redirectCode: 301 })
 </script>
-<template><InventoryEditor :key="String(route.params.id)" resource="warehouses" :id="String(route.params.id)" /></template>

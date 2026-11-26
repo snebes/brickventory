@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import InventoryMoneyInput from './InventoryMoneyInput.vue'
+import { displayDecimal } from '~/shared/decimal'
 import PurchaseOrderItemSelect from './PurchaseOrderItemSelect.vue'
 import PurchaseOrderPasteDialog from './PurchaseOrderPasteDialog.vue'
 import { appendPurchaseOrderPaste, type PurchaseOrderPasteResult } from '~/shared/purchaseOrderPaste'
 import type { InventoryLine } from '~/shared/inventory'
 import {
     emptyPurchaseOrderLine,
-    purchaseOrderLines,
+    normalizePurchaseOrderRate,
     purchaseOrderLineError,
     type PurchaseOrderItem,
     type PurchaseOrderItemResult,
@@ -27,11 +29,10 @@ const api = useInventoryApi(),
     message = ref(''),
     resolving = ref(false)
 const rowError = ref<{ key: number | string; message: string }>()
-let nextKey = Math.max(0, ...props.modelValue.map((l) => Number(l._entryKey) || 0)) + 1,
+let nextKey = props.modelValue.reduce((maximum, line) => Math.max(maximum, Number(line._entryKey) || 0), 0) + 1,
     generation = 0,
     refreshRates = false
 const pasteOpen = ref(false)
-const availableSlots = computed(() => Math.max(0, 500 - purchaseOrderLines(props.modelValue).length))
 function closePaste() {
     pasteOpen.value = false
     nextTick(() => document.getElementById('po-paste-open')?.focus())
@@ -75,16 +76,13 @@ function pick(index: number, item: PurchaseOrderItem) {
         unit_price: keepRate ? line.unit_price : item.default_rate,
         _manualRate: !!keepRate,
         _itemQuery: '',
-        ...(line.product_id !== item.id ? { batch: '', serials: [], serialText: '', expires_at: undefined } : {}),
     })
 }
 function focus(index: number, field = 'product') {
     nextTick(() => document.getElementById(`${field}-${index}`)?.focus())
 }
 function ensureEntry(rows: InventoryLine[]) {
-    return rows.some((l) => l._entryDraft && !l._entryTouched) || rows.length >= 500
-        ? rows
-        : [...rows, emptyPurchaseOrderLine(nextKey++)]
+    return rows.some((l) => l._entryDraft && !l._entryTouched) ? rows : [...rows, emptyPurchaseOrderLine(nextKey++)]
 }
 function add() {
     const rows = ensureEntry(props.modelValue)
@@ -103,6 +101,11 @@ function remove(index: number) {
     emit('update:modelValue', rows)
     focus(Math.min(index, rows.length - 1))
 }
+function normalizeRate(index: number) {
+    const line = props.modelValue[index]!
+    const normalized = normalizePurchaseOrderRate(line.unit_price)
+    if (normalized !== line.unit_price) change(index, { unit_price: normalized })
+}
 function commit(index: number) {
     const line = props.modelValue[index]!
     const invalid = purchaseOrderLineError(line)
@@ -111,13 +114,16 @@ function commit(index: number) {
         focus(index, invalid.field)
         return
     }
-    const rows = ensureEntry(props.modelValue.map((l, i) => (i === index ? { ...l, _entryDraft: false } : l)))
+    const rows = ensureEntry(
+        props.modelValue.map((l, i) =>
+            i === index ? { ...l, unit_price: normalizePurchaseOrderRate(l.unit_price), _entryDraft: false } : l,
+        ),
+    )
     emit('update:modelValue', rows)
     message.value = `Line ${index + 1} added to the purchase order. Save to persist changes.`
     rowError.value = undefined
     const entry = rows.findIndex((l) => l._entryDraft && !l._entryTouched)
     if (entry >= 0) focus(entry)
-    else message.value += ' The 500-line limit has been reached.'
 }
 function key(event: KeyboardEvent, index: number) {
     if (event.isComposing || event.defaultPrevented || props.disabled) return
@@ -146,15 +152,19 @@ async function resolve(contextChanged = false) {
     }
     setResolving(true)
     try {
-        const result = await api.request<PurchaseOrderItemResult>('purchase-orders/items', {
-            query: {
-                ids: ids.join(','),
-                supplier_id: props.supplierId || undefined,
-                currency: /^[A-Z]{3}$/.test(props.currency || '') ? props.currency : undefined,
-            },
-        })
-        if (current !== generation) return
-        const items = new Map(result.data.map((item) => [item.id, item]))
+        const items = new Map<number, PurchaseOrderItem>()
+        for (let start = 0; start < ids.length; start += 500) {
+            const batch = ids.slice(start, start + 500)
+            const result = await api.request<PurchaseOrderItemResult>('purchase-orders/items', {
+                query: {
+                    ids: batch.join(','),
+                    supplier_id: props.supplierId || undefined,
+                    currency: /^[A-Z]{3}$/.test(props.currency || '') ? props.currency : undefined,
+                },
+            })
+            if (current !== generation) return
+            for (const item of result.data) items.set(item.id, item)
+        }
         const rows = props.modelValue.map((line) => {
             const item = items.get(Number(line.product_id))
             if (!item) return line
@@ -200,14 +210,12 @@ onBeforeUnmount(() => ++generation)
                     <button
                         id="po-paste-open"
                         type="button"
-                        :disabled="disabled || resolving || !availableSlots"
+                        :disabled="disabled || resolving"
                         @click="pasteOpen = true"
                     >
                         Paste items
                     </button>
-                    <button type="button" tabindex="-1" :disabled="disabled || modelValue.length >= 500" @click="add">
-                        + Add line
-                    </button>
+                    <button type="button" tabindex="-1" :disabled="disabled" @click="add">+ Add line</button>
                 </template>
             </div>
         </header>
@@ -215,13 +223,15 @@ onBeforeUnmount(() => ++generation)
             Tab between Item, Quantity and Rate. Enter selects a highlighted item; Enter again commits the line and
             starts the next. Alt+Delete removes an editable line.
         </p>
-        <div class="table-viewport">
+        <div class="table-viewport po-item-viewport" tabindex="0" role="region" aria-label="Purchase order line items">
             <table class="po-item-table">
                 <thead>
                     <tr>
-                        <th scope="col">Item</th>
+                        <th scope="col">SKU</th>
+                        <th scope="col">Product</th>
                         <template v-if="view === 'summary'"
                             ><th scope="col">Quantity</th>
+                            <th scope="col">Quantity received</th>
                             <th scope="col">Rate</th>
                             <th scope="col">Amount</th>
                             <th scope="col">Vendor SKU</th></template
@@ -243,7 +253,7 @@ onBeforeUnmount(() => ++generation)
                     >
                         <td class="po-product">
                             <template v-if="readonly"
-                                ><NuxtLink :to="`/products/${line.product_id}`">{{
+                                ><NuxtLink :to="`/products/${line.product_id}`" :title="line.sku">{{
                                     line.sku || `#${line.product_id}`
                                 }}</NuxtLink></template
                             >
@@ -272,10 +282,14 @@ onBeforeUnmount(() => ++generation)
                                     ×
                                 </button>
                             </template>
-                            <small class="po-item-name">{{ line.name || (line._entryDraft ? 'New line' : '') }}</small>
-                            <small v-if="!readonly && line.id" class="dashboard-subline"
-                                >{{ line.received_quantity || 0 }} received{{ line.closed ? ' · Closed' : '' }}</small
-                            >
+                        </td>
+                        <td class="po-item-name">
+                            {{ line.name || (line._entryDraft ? 'New line' : '') }}
+                            <small v-if="line.product_id" class="po-received-count">
+                                {{ line.received_quantity || 0 }} of {{ line.quantity }} received{{
+                                    line.closed ? ' · Closed' : ''
+                                }}
+                            </small>
                         </td>
                         <template v-if="view === 'summary'">
                             <td>
@@ -300,21 +314,22 @@ onBeforeUnmount(() => ++generation)
                                     />
                                 </template>
                             </td>
+                            <td>{{ line.product_id ? line.received_quantity || 0 : '—' }}</td>
                             <td>
-                                <span v-if="readonly">{{ line.unit_price }}</span><template v-else>
+                                <span v-if="readonly">{{ displayDecimal(line.unit_price) }}</span><template v-else>
                                     <label class="sr-only" :for="`price-${index}`"
                                         >Rate for line {{ index + 1 }} *</label
                                     >
-                                    <input
+                                    <InventoryMoneyInput
                                         :id="`price-${index}`"
-                                        :value="line.unit_price"
+                                        :model-value="line.unit_price"
                                         :required="required(line)"
                                         inputmode="decimal"
-                                        pattern="\d{1,10}(\.\d{1,2})?"
-                                        :disabled="disabled || identityLocked(line)"
-                                        @input="
+                                        @blur="normalizeRate(index)"
+                                        :disabled="disabled || !!line.closed"
+                                        @update:model-value="
                                             change(index, {
-                                                unit_price: ($event.target as HTMLInputElement).value,
+                                                unit_price: $event,
                                                 _manualRate: true,
                                             })
                                         "
@@ -323,7 +338,7 @@ onBeforeUnmount(() => ++generation)
                             </td>
                             <td class="po-line-amount">
                                 <output :aria-label="`Amount for line ${index + 1}`">{{
-                                    readonly ? line.line_amount || '—' : amounts?.[index] || '—'
+                                    displayDecimal(readonly ? line.line_amount || '—' : amounts?.[index] || '—')
                                 }}</output>
                             </td>
                             <td class="po-vendor-sku">
@@ -335,10 +350,16 @@ onBeforeUnmount(() => ++generation)
                         <template v-else>
                             <td>{{ line.quantity }}</td>
                             <td>{{ line.received_quantity || 0 }}</td>
-                            <td>{{ closed || line.closed ? 0 : line.quantity - (line.received_quantity || 0) }}</td>
+                            <td>
+                                {{
+                                    closed || line.closed
+                                        ? 0
+                                        : Math.max(0, line.quantity - (line.received_quantity || 0))
+                                }}
+                            </td>
                             <td>
                                 <span v-if="closed || line.closed">Closed</span
-                                ><span v-else-if="line.quantity === line.received_quantity">Received</span>
+                                ><span v-else-if="line.quantity <= line.received_quantity">Received</span>
                                 <button v-else type="button" @click="emit('closeLine', line.id!)">
                                     Close line {{ line.id }}
                                 </button>
@@ -352,7 +373,6 @@ onBeforeUnmount(() => ++generation)
             v-if="pasteOpen"
             :supplier-id="supplierId"
             :currency="currency"
-            :available-slots="availableSlots"
             @close="closePaste"
             @append="appendPasted"
         />

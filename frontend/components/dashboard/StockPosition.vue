@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// SPDX-License-Identifier: AGPL-3.0-only; adapted from Inventoros StockPosition.vue.
 import { stockLevel, type DashboardProduct } from '~/shared/dashboard'
 const props = defineProps<{ product: DashboardProduct }>()
 const level = computed(() => stockLevel(props.product))

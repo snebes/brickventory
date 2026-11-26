@@ -68,7 +68,7 @@ $product = $inventory->create('products', ['name' => 'PO race', 'sku' => 'PO-RAC
 $location = $inventory->create('locations', ['name' => 'PO race bin', 'code' => 'PO-RACE-'.$key]);
 $vendor = $inventory->create('suppliers', ['name' => 'PO race '.$key]);
 for ($i = 0; $i < 5; ++$i) {
-    $po = $inventory->create('purchase-orders', ['supplier_id' => $vendor->id, 'items' => [['product_id' => $product->id, 'quantity' => 5]]]);
+    $po = $inventory->create('purchase-orders', ['supplier_id' => $vendor->id, 'vendor_number' => 'RACE-'.$key.'-'.$i, 'items' => [['product_id' => $product->id, 'quantity' => 5]]]);
     $token = App\Inventory\PurchaseOrderEditing::token($po);
     $result = race([['edit', $po->id, $location->id, $token], ['receive', $po->id, $location->id, $token]], $backend);
     $container->get('doctrine')->getManager()->clear();

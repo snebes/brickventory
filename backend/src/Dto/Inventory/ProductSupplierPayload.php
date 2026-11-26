@@ -11,7 +11,7 @@ final readonly class ProductSupplierPayload
     public function __construct(
         #[Assert\Positive] public ?int $supplier_id = null,
         #[Assert\Length(max: 255)] public ?string $supplier_sku = null,
-        #[Assert\Regex('/^\d{1,10}(?:\.\d{1,2})?$/D')] public ?string $cost_price = null,
+        #[Assert\Regex('/^(?:\d{1,10}(?:\.\d{1,10})?|\.\d{1,10})$/D')] public ?string $cost_price = null,
         #[Assert\Regex('/^[A-Z]{3}$/D')] public ?string $currency = null,
         #[Assert\Range(min: 1, max: 1000000000)] public ?int $minimum_order_quantity = null,
         #[Assert\Range(min: 0, max: 3650)] public ?int $lead_time_days = null,

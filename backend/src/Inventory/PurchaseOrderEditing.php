@@ -10,11 +10,15 @@ use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 final class PurchaseOrderEditing
 {
-    private const FIELDS = ['product_id', 'quantity', 'unit_price', 'unit_cost', 'tax', 'discount_type', 'discount_value', 'supplier_sku', 'batch', 'serials', 'expires_at'];
+    private const FIELDS = ['product_id', 'quantity', 'unit_price', 'unit_cost', 'tax', 'discount_type', 'discount_value', 'supplier_sku'];
 
     public static function token(Document $po): string
     {
-        return hash('sha256', json_encode(self::canonical([$po->supplier?->id, $po->status, $po->items, $po->details]), JSON_THROW_ON_ERROR));
+        if (null !== $po->purchaseOrderVersion()) {
+            return hash('sha256', 'po:'.$po->id.':'.$po->purchaseOrderVersion());
+        }
+
+        return hash('sha256', json_encode(self::canonical([$po->supplier?->id, $po->vendorNumber, $po->status, $po->items, $po->details]), JSON_THROW_ON_ERROR));
     }
 
     private static function canonical(mixed $value): mixed
@@ -34,7 +38,7 @@ final class PurchaseOrderEditing
         if (!isset($data['edit_token']) || !hash_equals(self::token($po), $data['edit_token'])) {
             throw new ConflictHttpException('This purchase order changed. Reload the latest version before saving; your unsaved edits have been kept.');
         }
-        if (!in_array($po->status, ['pending_receipt', 'partially_received'], true)) {
+        if (!in_array($po->status, ['pending_receipt', 'partially_received', 'received'], true)) {
             throw new UnprocessableEntityHttpException('Only open purchase orders can be edited.');
         }
         $received = array_sum(array_column($po->items, 'received_quantity')) > 0 || !empty($po->details['receipts']);
@@ -55,8 +59,8 @@ final class PurchaseOrderEditing
         if (!isset($data['items'])) {
             return;
         }
-        if (!$data['items'] || !array_is_list($data['items']) || count($data['items']) > 500) {
-            throw new UnprocessableEntityHttpException('Provide 1–500 purchase-order lines.');
+        if (!$data['items'] || !array_is_list($data['items'])) {
+            throw new UnprocessableEntityHttpException('Provide at least one purchase-order line.');
         }
         $old = array_column(ProductIdentity::flatten($po->items), null, 'id');
         $seen = [];
@@ -77,7 +81,7 @@ final class PurchaseOrderEditing
             $before = null !== $id ? $old[$id] : null;
             if ($before && ($before['received_quantity'] > 0 || !empty($before['closed']))) {
                 foreach ($input as $key => $value) {
-                    if ('quantity' === $key) {
+                    if ('quantity' === $key || (empty($before['closed']) && in_array($key, ['unit_price', 'unit_cost'], true))) {
                         continue;
                     }
                     $stored = 'unit_cost' === $key ? $before['unit_price'] : ($before[$key] ?? null);
@@ -85,7 +89,7 @@ final class PurchaseOrderEditing
                         $value = $money->money($value);
                     }
                     if ($value !== $stored) {
-                        throw new UnprocessableEntityHttpException('Received or closed line identity, tracking and pricing cannot change.');
+                        throw new UnprocessableEntityHttpException('Received line identity cannot change; closed lines must be reopened first.');
                     }
                 }
                 $quantity = $input['quantity'] ?? $before['quantity'];
@@ -95,13 +99,20 @@ final class PurchaseOrderEditing
                 if (!empty($before['closed']) && $quantity !== $before['quantity']) {
                     throw new UnprocessableEntityHttpException('Closed lines cannot be changed. Reopen the purchase order first.');
                 }
-                $line = array_replace($before, ['quantity' => $quantity]);
+                if (isset($input['unit_price'], $input['unit_cost']) && $money->money($input['unit_price']) !== $money->money($input['unit_cost'])) {
+                    throw new UnprocessableEntityHttpException('Provide a single consistent rate.');
+                }
+                $rate = $money->money($input['unit_price'] ?? $input['unit_cost'] ?? $before['unit_price']);
+                $line = array_replace($before, ['quantity' => $quantity, 'unit_price' => $rate]);
             } else {
                 $candidate = array_replace(array_intersect_key($before ?? [], array_flip(self::FIELDS)), $input);
                 if (isset($input['unit_cost']) && !isset($input['unit_price'])) {
                     unset($candidate['unit_price']);
                 }
                 $line = $normalize($candidate);
+                if ($before && $line['product_id'] === $before['product_id']) {
+                    $line += array_intersect_key($before, array_flip(['batch', 'serials', 'expires_at']));
+                }
             }
             $line['id'] = $id ?? $next++;
             if (null !== $id) {

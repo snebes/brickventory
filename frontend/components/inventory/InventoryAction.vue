@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InventoryMoneyInput from './InventoryMoneyInput.vue'
 import type { InventoryRecord } from '~/shared/inventory'
 import { errorMessage, label } from '~/utils/inventory'
 import InventorySelect from './InventorySelect.vue'
@@ -24,7 +25,6 @@ const entries = ref(
         ...line,
         selectedQuantity: props.action === 'ship' ? Math.max(0, line.quantity - (line.shipped_quantity || 0)) : 0,
         location: props.resource === 'purchase-orders' ? props.record.details?.location_id || '' : '',
-        serialText: '',
     })),
 )
 const isReceipt = computed(() => props.action === 'receive' && props.resource === 'purchase-orders')
@@ -67,16 +67,8 @@ async function submit() {
                     }
                     if (isReceipt.value || isReturn.value) {
                         if (!line.location) throw new Error('Choose a receiving location for every selected line.')
-                        result.receiving_location_id = Number(line.location)
+                        result[isReturn.value ? 'receiving_stock_location_id' : 'receiving_location_id'] = Number(line.location)
                     }
-                    if (line.batch) result.batch = line.batch
-                    if (line.serialText)
-                        result.serials = line.serialText
-                            .split(/\r?\n/)
-                            .map((s) => s.trim())
-                            .filter(Boolean)
-                    if (line.expires_at && isReceipt.value) result.expires_at = line.expires_at
-                    if (isShipment.value) delete result.batch
                     return result
                 })
             if (!body.items.length) throw new Error('Enter a quantity on at least one line.')
@@ -115,12 +107,7 @@ function maximum(line: any) {
                 Confirm this action for {{ record.number || `record #${record.id}` }}.
             </p>
             <div v-if="['pay', 'refund'].includes(action)" class="form-grid">
-                <label
-                    >Amount<input
-                        v-model="values.amount"
-                        inputmode="decimal"
-                        pattern="\d+(\.\d{1,2})?"
-                        required /></label
+                <label>Amount<InventoryMoneyInput v-model="values.amount" inputmode="decimal" required /></label
                 ><label>Reference<input v-model="values.reference" /></label
                 ><label>Method<input v-model="values.method" placeholder="Bank transfer, cash…" /></label>
             </div>
@@ -156,18 +143,10 @@ function maximum(line: any) {
                             ><InventorySelect
                                 :id="`receive-${line.id}`"
                                 v-model="line.location"
-                                resource="locations"
+                                :resource="isReturn ? 'locations' : 'stock-posting'"
                                 :required="line.selectedQuantity > 0"
                             />
                         </div>
-                        <label v-if="isReceipt">Batch<input v-model="line.batch" /></label
-                        ><label v-if="isReceipt">Expiry date<input v-model="line.expires_at" type="date" /></label
-                        ><label class="wide"
-                            >Serials (one per line)<textarea
-                                v-model="line.serialText"
-                                :placeholder="isShipment ? 'Leave blank to use the remaining allocated serials' : ''"
-                            />
-                        </label>
                     </div></fieldset
             ></template>
             <p v-if="error" class="error" role="alert">{{ error }}</p>

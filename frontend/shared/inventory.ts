@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// Adapted from Inventoros scoped page contracts. See docs/upstream/Inventoros-NOTICE.
 export interface InventoryRecord {
     id: number
     name?: string
@@ -36,6 +34,8 @@ export interface Field {
     resource?: string
     options?: string[]
     detail?: boolean
+    maxLength?: number
+    selectable?: boolean
 }
 export interface Resource {
     title: string
@@ -77,11 +77,11 @@ const pricing = [
     field('notes', 'Notes', 'textarea'),
 ]
 export const inventoryResources: Record<string, Resource> = {
-    'cycle-counts': {
-        title: 'Cycle counts',
-        singular: 'Cycle count schedule',
-        description: 'Recurring physical counts',
-        columns: [],
+    'item-fulfillments': {
+        title: 'Item fulfillments',
+        singular: 'Item fulfillment',
+        description: 'Picked, packed and shipped order records.',
+        columns: ['number', 'status', 'order_number', 'customer', 'fulfillment_date', 'total_quantity'],
         fields: [],
         readonly: true,
     },
@@ -105,7 +105,17 @@ export const inventoryResources: Record<string, Resource> = {
         title: 'Inventory',
         singular: 'Product',
         description: 'Manage products and stock across your locations.',
-        columns: ['sku', 'name', 'stock', 'price', 'is_active'],
+        columns: [
+            'sku',
+            'name',
+            'stock',
+            'quantityOnOrder',
+            'quantityAvailable',
+            'quantityBackOrdered',
+            'quantityCommitted',
+            'price',
+            'is_active',
+        ],
         fields: [
             name,
             field('sku', 'SKU', 'text', { required: true }),
@@ -117,7 +127,6 @@ export const inventoryResources: Record<string, Resource> = {
             field('reorder_point', 'Reorder point', 'number', { detail: true }),
             field('max_stock', 'Target stock', 'number', { detail: true }),
             field('reorder_quantity', 'Fixed reorder quantity (0 uses shortfall)', 'number', { detail: true }),
-            field('tracking', 'Stock tracking', 'select', { detail: true, options: ['none', 'batch', 'serial'] }),
             field('unit', 'Unit', 'text', { detail: true }),
             field('description', 'Description', 'textarea'),
             active,
@@ -147,35 +156,47 @@ export const inventoryResources: Record<string, Resource> = {
         fields: [name],
     },
     orders: {
-        title: 'Orders',
-        singular: 'Order',
-        description: 'From stock allocation to shipment, payment and returns.',
+        title: 'Sales orders',
+        singular: 'Sales order',
+        description: 'Record customer demand, then pick, pack and ship linked fulfillments.',
         document: true,
-        columns: ['number', 'status', 'customer_id', 'total', 'payment_status', 'created_at'],
-        statuses: ['pending', 'processing', 'shipped', 'delivered', 'cancelled'],
+        columns: ['number', 'status', 'customer_id', 'customer_reference', 'total', 'order_date'],
+        statuses: ['pending_fulfillment', 'partially_fulfilled', 'fulfilled', 'closed', 'cancelled'],
         fields: [
-            field('customer_id', 'Customer', 'select', { resource: 'customers' }),
+            field('customer_id', 'Customer', 'combobox', { resource: 'customers' }),
             field('customer_name', 'Customer name'),
             field('customer_email', 'Customer email', 'email'),
             field('customer_address', 'Customer address', 'textarea'),
-            field('location_id', 'Ship from', 'select', { resource: 'locations', required: true }),
-            ...pricing,
+            field('stock_location_id', 'Ship-from location', 'combobox', { resource: 'locations', required: true, selectable: true }),
+            field('customer_reference', 'Customer PO #'),
+            ...pricing.filter((f) => f.key !== 'approval_required'),
+            field('expected_ship_date', 'Expected ship date', 'date'),
+            field('payment_terms', 'Terms'),
             field('discount_type', 'Order discount', 'select', { options: ['fixed', 'percent'] }),
             field('discount_value', 'Discount value', 'money'),
         ],
     },
+    'item-receipts': {
+        title: 'Item receipts',
+        singular: 'Item receipt',
+        description: 'Posted purchase-order receipts and stock arrivals.',
+        columns: ['number', 'purchase_order_number', 'vendor_number', 'status', 'received_date', 'total_quantity'],
+        fields: [],
+        readonly: true,
+    },
     'purchase-orders': {
         title: 'Purchase orders',
         singular: 'Purchase order',
-        description: 'Order from suppliers and receive stock into the right bin.',
+        description: 'Order from suppliers and receive stock into the right location.',
         document: true,
-        columns: ['number', 'status', 'supplier_id', 'total', 'created_at'],
+        columns: ['number', 'vendor_number', 'status', 'supplier_id', 'total', 'created_at'],
         statuses: ['pending_receipt', 'partially_received', 'received', 'closed'],
         fields: [
             field('supplier_id', 'Vendor', 'select', { required: true, resource: 'suppliers' }),
+            field('vendor_number', 'Vendor #', 'text', { required: true, maxLength: 255 }),
             ...pricing.filter((f) => f.key !== 'approval_required'),
             field('payment_terms', 'Terms'),
-            field('location_id', 'Receiving location', 'select', { resource: 'locations' }),
+            field('stock_location_id', 'Location', 'combobox', { resource: 'locations', required: true, selectable: true }),
             field('expected_date', 'Expected receipt date', 'date'),
         ],
     },
@@ -187,37 +208,19 @@ export const inventoryResources: Record<string, Resource> = {
         columns: ['number', 'status', 'total', 'created_at'],
         statuses: ['draft', 'prepared', 'shipped', 'completed', 'cancelled'],
         fields: [
-            field('from_location_id', 'From location', 'select', { required: true, resource: 'locations' }),
-            field('to_location_id', 'To location', 'select', { required: true, resource: 'locations' }),
+            field('from_stock_location_id', 'From location', 'combobox', { required: true, resource: 'locations', selectable: true }),
+            field('to_stock_location_id', 'To location', 'combobox', { required: true, resource: 'locations', selectable: true }),
             field('approval_required', 'Require approval', 'checkbox'),
             field('notes', 'Notes', 'textarea'),
         ],
     },
+
     locations: {
         title: 'Locations',
         singular: 'Location',
-        description: 'Organize warehouses down to individual bins.',
-        columns: ['code', 'name', 'warehouse_id', 'parent_id'],
-        fields: [
-            name,
-            field('code', 'Code', 'text', { required: true }),
-            field('warehouse_id', 'Warehouse', 'select', { resource: 'warehouses' }),
-            field('parent_id', 'Parent location', 'select', { resource: 'locations' }),
-            ...['aisle', 'shelf', 'bin'].map((key) => field(key, key, 'text', { detail: true })),
-        ],
-    },
-    warehouses: {
-        title: 'Warehouses',
-        singular: 'Warehouse',
-        description: 'Manage storage sites and their contact details.',
-        columns: ['name', 'created_at'],
-        fields: [
-            name,
-            ...['address', 'city', 'state', 'zip_code', 'country', 'phone', 'email'].map((key) =>
-                field(key, key.replaceAll('_', ' '), 'text', { detail: true }),
-            ),
-            notes,
-        ],
+        description: 'Manage storage sites.',
+        columns: ['name', 'is_active', 'created_at'],
+        fields: [name, active],
     },
     categories: {
         title: 'Categories',
@@ -237,13 +240,10 @@ export const inventoryResources: Record<string, Resource> = {
         columns: ['product_id', 'location_id', 'quantity', 'type', 'created_at'],
         fields: [
             field('product_id', 'Product', 'select', { required: true, resource: 'products' }),
-            field('location_id', 'Location', 'select', { required: true, resource: 'locations' }),
+            field('stock_location_id', 'Location', 'combobox', { required: true, resource: 'locations', selectable: true }),
             field('quantity', 'Change in quantity', 'integer', { required: true }),
             field('type', 'Reason type', 'select', { options: ['manual', 'count', 'damage', 'return'] }),
             field('reason', 'Reason', 'textarea'),
-            field('batch', 'Batch'),
-            field('serials', 'Serials (one per line)', 'serials'),
-            field('expires_at', 'Expiry', 'date'),
         ],
     },
     'stock-audits': {
@@ -254,7 +254,7 @@ export const inventoryResources: Record<string, Resource> = {
         columns: ['number', 'status', 'created_at'],
         statuses: ['draft', 'completed', 'cancelled'],
         fields: [
-            field('location_id', 'Location', 'select', { required: true, resource: 'locations' }),
+            field('stock_location_id', 'Location', 'combobox', { required: true, resource: 'locations', selectable: true }),
             field('notes', 'Notes', 'textarea'),
         ],
     },
@@ -296,32 +296,20 @@ export const inventoryResources: Record<string, Resource> = {
         ],
         fields: [],
     },
-    'trace-balances': {
-        title: 'Batches & serials',
-        singular: 'Trace balance',
-        description: 'Trace individual units, batches and expiry dates.',
-        readonly: true,
-        columns: ['product_id', 'location_id', 'batch', 'serial', 'quantity', 'expires_at'],
-        fields: [],
-    },
 }
 export const navigation = [
-    'products',
-    'orders',
-    'shipments',
-    'customers',
-    'purchase-orders',
-    'suppliers',
-    'stock-transfers',
-    'replenishment',
-    'stock-balances',
-    'stock-movements',
-    'stock-adjustments',
-    'stock-audits',
-    'cycle-counts',
-    'order-returns',
-    'categories',
-    'warehouses',
-    'locations',
-    'trace-balances',
+    { label: 'Catalog', resources: ['products', 'categories'] },
+    { label: 'Sales', resources: ['orders', 'shipments', 'order-returns', 'customers'] },
+    { label: 'Purchasing', resources: ['purchase-orders', 'item-receipts', 'replenishment', 'suppliers'] },
+    {
+        label: 'Stock control',
+        resources: [
+            'stock-balances',
+            'stock-movements',
+            'stock-transfers',
+            'stock-adjustments',
+            'stock-audits',
+        ],
+    },
+    { label: 'Storage', resources: ['locations'] },
 ]

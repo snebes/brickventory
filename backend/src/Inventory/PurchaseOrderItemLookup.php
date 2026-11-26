@@ -59,23 +59,25 @@ final readonly class PurchaseOrderItemLookup
         if (!$codes) {
             return [];
         }
-        $wanted = array_fill_keys($codes, true);
         $selected = array_fill_keys($selectedIds, true);
-        $query = $this->em->getConnection()->createQueryBuilder()->select('p.id', 'p.sku', 'p.name', 'p.cost', 'p.is_active', 'link.supplier_sku', 'link.cost_price', 'link.currency')->from('inv_product', 'p')
-            ->leftJoin('p', 'inv_product_supplier', 'link', 'link.product_id = p.id AND link.supplier_id = :supplier')
-            ->where('p.is_active = :active')->andWhere('(LOWER(TRIM(p.sku)) IN (:codes) OR LOWER(TRIM(link.supplier_sku)) IN (:codes))')
-            ->setParameter('supplier', $supplierId ?? 0)->setParameter('active', true)->setParameter('codes', $codes, ArrayParameterType::STRING);
         $matches = [];
-        foreach ($query->executeQuery()->iterateAssociative() as $row) {
-            $item = $this->item($row, $currency);
-            foreach (array_unique([mb_strtolower(trim($item['sku'])), mb_strtolower(trim($item['supplier_sku']))]) as $code) {
-                if (!isset($wanted[$code])) {
-                    continue;
-                }
-                $matches[$code] ??= ['count' => 0, 'item' => $item, 'selected' => []];
-                ++$matches[$code]['count'];
-                if (isset($selected[$item['id']])) {
-                    $matches[$code]['selected'][$item['id']] = $item;
+        foreach (array_chunk($codes, 500) as $batch) {
+            $wanted = array_fill_keys($batch, true);
+            $query = $this->em->getConnection()->createQueryBuilder()->select('p.id', 'p.sku', 'p.name', 'p.cost', 'p.is_active', 'link.supplier_sku', 'link.cost_price', 'link.currency')->from('inv_product', 'p')
+                ->leftJoin('p', 'inv_product_supplier', 'link', 'link.product_id = p.id AND link.supplier_id = :supplier')
+                ->where('p.is_active = :active')->andWhere('(LOWER(TRIM(p.sku)) IN (:codes) OR LOWER(TRIM(link.supplier_sku)) IN (:codes))')
+                ->setParameter('supplier', $supplierId ?? 0)->setParameter('active', true)->setParameter('codes', $batch, ArrayParameterType::STRING);
+            foreach ($query->executeQuery()->iterateAssociative() as $row) {
+                $item = $this->item($row, $currency);
+                foreach (array_unique([mb_strtolower(trim($item['sku'])), mb_strtolower(trim($item['supplier_sku']))]) as $code) {
+                    if (!isset($wanted[$code])) {
+                        continue;
+                    }
+                    $matches[$code] ??= ['count' => 0, 'item' => $item, 'selected' => []];
+                    ++$matches[$code]['count'];
+                    if (isset($selected[$item['id']])) {
+                        $matches[$code]['selected'][$item['id']] = $item;
+                    }
                 }
             }
         }

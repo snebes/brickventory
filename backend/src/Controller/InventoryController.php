@@ -23,7 +23,7 @@ use Symfony\Component\Routing\Attribute\Route;
 #[Route('/api/v1', format: 'json')]
 final class InventoryController extends AbstractController
 {
-    public function __construct(private InventoryService $inventory)
+    public function __construct(private InventoryService $inventory, private \App\Inventory\InventoryBuckets $buckets)
     {
     }
 
@@ -87,7 +87,12 @@ final class InventoryController extends AbstractController
     #[Route('/{resource}', methods: ['GET'])]
     public function index(string $resource, Request $request): JsonResponse
     {
-        return $this->json($this->inventory->listing($resource, max(1, $request->query->getInt('page', 1)), min(100, max(1, $request->query->getInt('per_page', 15))), $request->query->get('status'), $request->query->has('product_id') ? $request->query->getInt('product_id') : null, $request->query->all()));
+        $result = $this->inventory->listing($resource, max(1, $request->query->getInt('page', 1)), min(100, max(1, $request->query->getInt('per_page', 15))), $request->query->get('status'), $request->query->has('product_id') ? $request->query->getInt('product_id') : null, $request->query->all());
+        if ('products' === $resource) {
+            $result['data'] = $this->buckets->enrich($result['data'], $request->query->has('warehouse_id') ? $request->query->getInt('warehouse_id') : null);
+        }
+
+        return $this->json($result);
     }
 
     #[Route('/suppliers/{id}/price-history', methods: ['GET'], requirements: ['id' => '\\d+'])]
@@ -107,7 +112,22 @@ final class InventoryController extends AbstractController
     #[Route('/{resource}/{id}', methods: ['GET'], requirements: ['id' => '\d+'])]
     public function show(string $resource, int $id): JsonResponse
     {
-        return $this->json(['data' => $this->inventory->view($this->inventory->get($resource, $id))]);
+        $data = $this->inventory->view($this->inventory->get($resource, $id));
+        if ('products' === $resource) {
+            $data = $this->buckets->enrich([$data], includeWarehouses: true)[0];
+        }
+
+        return $this->json(['data' => $data]);
+    }
+
+    #[Route('/location-{resource}', methods: ['POST'], requirements: ['resource' => 'orders|purchase-orders'], priority: 10)]
+    public function createLocationOrder(string $resource, #[MapRequestPayload(acceptFormat: 'json', serializationContext: ['allow_extra_attributes' => false])] Payload $payload): JsonResponse
+    {
+        if (null === $payload->stock_location_id) {
+            throw new \Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException('Choose an order location.');
+        }
+
+        return $this->create($resource, $payload);
     }
 
     #[Route('/{resource}', methods: ['POST'])]

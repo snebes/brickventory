@@ -16,18 +16,18 @@ NUXT_SESSION_PASSWORD=<at least 32 random characters>
 ```
 
 Generate a session password with `openssl rand -hex 32`. Start Symfony using its normal
-project setup, apply the inventory migrations, and configure `INVENTORY_API_TOKEN`
-in the backend. Start this frontend with `yarn dev` / `npm run dev`. The development command enables
+project setup, apply the migrations, and create the first administrator using the
+[account setup guide](../backend/docs/ACCOUNTS.md). Start this frontend with
+`yarn dev` / `npm run dev`. The development command enables
 Node’s system CA store for locally trusted HTTPS sites (Node 22.19+ or 24+), including
 Nuxt’s child workers. Restart the command after changing environment variables. TLS
 verification remains enabled; do not set `NODE_TLS_REJECT_UNAUTHORIZED=0`.
 
-Open `/login` and enter the backend's inventory access token. The frontend never
-places that token in public runtime configuration, rendered HTML, or browser storage.
-H3 seals it in an encrypted, HTTP-only, same-site session cookie lasting eight hours;
-Nitro attaches it to server-side requests to Symfony. Sign-out clears the cookie.
-Production deployments require HTTPS. All people using the shared token have the same
-API privileges; this does not introduce individual user accounts or approval roles.
+Open `/login` and enter your email and password. H3 seals the session credential in
+an encrypted, HTTP-only, same-site cookie lasting up to eight hours. Nitro attaches
+that credential to server-side requests to Symfony. Signing out revokes it.
+Production deployments require HTTPS. **My account** provides profile and password
+management, and administrators can create regular users.
 
 Nuxt uses the existing root `pages/`, `components/`, and `composables/` directories via
 `srcDir: '.'`. `app.vue` provides the responsive sidebar and page outlet. Nitro's
@@ -74,7 +74,7 @@ and unrelated reports code are not part of this Nuxt port.
   workflow dialogs, attachments and reference labels.
 - `composables/useInventoryApi.ts`: request client for the authenticated Nitro proxy.
 - `utils/inventory.ts`: explicit form-to-Symfony payload conversion and action rules.
-- `server/api/session/`, `server/utils/inventorySession.ts`: shared-token sessions.
+- `server/api/session/`, `server/utils/inventorySession.ts`: user sessions.
 - `server/api/inventory/[...path].ts`: authenticated server-side proxy.
 - `assets/css/design-tokens.css`: original Inventoros design tokens.
 - `assets/css/inventory.css`: adapted responsive interface styles without a second UI framework.
@@ -101,11 +101,9 @@ This is a Nuxt adaptation of the scoped workflows, not the entire Laravel/Inerti
 application. Carrier integrations, portals, organization/user administration,
 manufacturing, plugins, GraphQL and reporting remain outside the original port scope.
 
-Product lists now support reviewed bulk actions and selected export. Product details
-include duplication, warehouse levels and serial management. Recurring schedules live
-at `/cycle-counts`; manual shipments and packing slips live at `/shipments`. Schedule
-`php bin/console inventory:run-cycle-counts --env=prod` hourly from `backend/` to run due
-counts automatically. See the port documentation for stock and review semantics.
+Product lists support reviewed bulk actions and selected export. Product details
+include duplication and warehouse levels. Use Stock counts for manual counts and
+Shipments for packing slips. See the port documentation for stock and review semantics.
 
 Product CSV uploads now run in the background. Start a separate worker from the
 backend directory with `bin/inventory-worker` (add `--env=prod` in production).

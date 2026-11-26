@@ -1,0 +1,10 @@
+framework:
+    rate_limiter:
+        account_reset:
+            policy: sliding_window
+            limit: 10
+            interval: '15 minutes'
+        account_reset_email:
+            policy: fixed_window
+            limit: 1
+            interval: '1 minute'

@@ -1,3 +1,4 @@
+import { currencyDecimal } from './decimal'
 import type { InventoryRecord } from './inventory'
 export interface CurrencyAmount {
     currency: string
@@ -33,7 +34,19 @@ export interface DashboardDocument {
     customer?: string
     supplier?: string
 }
+export interface BackorderedInventoryItem {
+    id: number
+    sku: string
+    name: string
+    available_quantity: number
+    quantity_needed: number
+}
+export interface BackorderedInventoryPage {
+    data: BackorderedInventoryItem[]
+    meta: { total: number; current_page: number; per_page: number; total_quantity_needed: number }
+}
 export interface Dashboard {
+    backorderedInventory: BackorderedInventoryPage
     generatedAt: string
     currency: string
     stats: {
@@ -74,7 +87,7 @@ export interface Dashboard {
 export const dashboardWidgets = {
     stats_overview: 'Headline metrics',
     revenue_chart: 'Financial summary',
-    low_stock_alerts: 'Replenishment',
+    low_stock_alerts: 'Backordered Inventory',
     reorder_suggestions: 'Reorder suggestions',
     recent_orders: 'Recent orders',
     recent_products: 'Recent products',
@@ -94,11 +107,7 @@ export function stockLevel(product: Pick<DashboardProduct, 'stock' | 'min_stock'
     }
 }
 export function money(value: string, currency: string) {
-    try {
-        return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(Number(value))
-    } catch {
-        return `${value} ${currency}`
-    }
+    return currencyDecimal(value, currency)
 }
 export function reorderLink(product: DashboardProduct): string {
     const query = new URLSearchParams({

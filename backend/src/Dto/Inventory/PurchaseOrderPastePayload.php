@@ -9,7 +9,7 @@ use Symfony\Component\Validator\Constraints as Assert;
 final readonly class PurchaseOrderPastePayload
 {
     public function __construct(
-        #[Assert\Count(min: 1, max: 500)]
+        #[Assert\Count(min: 1)]
         #[Assert\All([new Assert\Collection(fields: [
             'item' => new Assert\Required([new Assert\Type('string'), new Assert\Length(max: 255)]),
             'quantity' => new Assert\Required([new Assert\Type('string'), new Assert\Length(max: 100)]),

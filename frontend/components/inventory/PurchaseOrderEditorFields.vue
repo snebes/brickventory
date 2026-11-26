@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayDecimal } from '~/shared/decimal'
 import type { Field, InventoryLine } from '~/shared/inventory'
 import { linePayload, errorMessage } from '~/utils/inventory'
 import { purchaseOrderLines, purchaseOrderLineError } from '~/shared/purchaseOrders'
@@ -51,9 +52,15 @@ onBeforeUnmount(() => {
     clearTimeout(timer)
 })
 const primary = computed(() =>
-    ['supplier_id', 'order_date', 'expected_date', 'currency', 'payment_terms', 'location_id'].flatMap((key) =>
-        props.fields.filter((f) => f.key === key),
-    ),
+    [
+        'supplier_id',
+        'vendor_number',
+        'order_date',
+        'expected_date',
+        'currency',
+        'payment_terms',
+        'stock_location_id',
+    ].flatMap((key) => props.fields.filter((f) => f.key === key)),
 )
 </script>
 <template>
@@ -62,7 +69,7 @@ const primary = computed(() =>
             <h2>Primary information</h2>
             <InventoryFields
                 :fields="primary"
-                :locked="hasReceipts ? ['supplier_id', 'currency'] : []"
+                :locked="hasReceipts ? ['supplier_id', 'currency', 'stock_location_id'] : []"
                 :model-value="modelValue"
                 :disabled="disabled"
                 @update:model-value="emit('update:modelValue', $event)"
@@ -80,11 +87,11 @@ const primary = computed(() =>
             <dl v-if="totals">
                 <div>
                     <dt>Subtotal</dt>
-                    <dd>{{ totals.subtotal }}</dd>
+                    <dd>{{ displayDecimal(totals.subtotal) }}</dd>
                 </div>
                 <div>
                     <dt>Total</dt>
-                    <dd>{{ totals.total }} {{ modelValue.currency }}</dd>
+                    <dd>{{ displayDecimal(totals.total) }} {{ modelValue.currency }}</dd>
                 </div>
             </dl>
             <p v-else class="muted">Totals calculate after valid items are entered.</p>

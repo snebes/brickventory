@@ -15,15 +15,19 @@ final readonly class InventoryTokenHandler implements AccessTokenHandlerInterfac
         #[Autowire(env: 'INVENTORY_API_TOKEN')]
         #[\SensitiveParameter]
         private string $token,
+        private Accounts $accounts,
     ) {
     }
 
     public function getUserBadgeFrom(#[\SensitiveParameter] string $accessToken): UserBadge
     {
-        if ('' === $this->token || !hash_equals($this->token, $accessToken)) {
-            throw new BadCredentialsException('Invalid API token.');
+        if ('' !== $this->token && hash_equals($this->token, $accessToken)) {
+            return new UserBadge('inventory-api');
+        }
+        if ($user = $this->accounts->sessionUser($accessToken)) {
+            return new UserBadge($user->getUserIdentifier(), static fn () => $user);
         }
 
-        return new UserBadge('inventory-api');
+        throw new BadCredentialsException('Invalid API token.');
     }
 }

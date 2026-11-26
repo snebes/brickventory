@@ -1,4 +1,3 @@
 <script setup lang="ts">
-import InventoryEditor from '~/components/inventory/InventoryEditor.vue'
+await navigateTo('/locations/new', { redirectCode: 301 })
 </script>
-<template><InventoryEditor resource="warehouses" /></template>

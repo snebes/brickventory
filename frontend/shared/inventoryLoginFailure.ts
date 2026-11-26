@@ -6,7 +6,8 @@ export function inventoryLoginFailure(status?: number, connectionCode?: string) 
         )
     )
         return { statusCode: 502, statusMessage: 'The inventory service HTTPS certificate could not be verified.' }
-    if (status === 401) return { statusCode: 401, statusMessage: 'The access token was not accepted.' }
+    if (status === 401) return { statusCode: 401, statusMessage: 'The email or password was not accepted.' }
+    if (status === 429) return { statusCode: 429, statusMessage: 'Too many sign-in attempts. Try again later.' }
     if (status === 403) return { statusCode: 403, statusMessage: 'The inventory service denied access.' }
     if (status === 404)
         return {

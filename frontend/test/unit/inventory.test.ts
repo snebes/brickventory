@@ -22,6 +22,26 @@ describe('Symfony inventory form contracts', () => {
         })
         expect(formPayload(fields, values)).not.toHaveProperty('stock')
     })
+    it('keeps locations free of legacy contact fields and requires a PO vendor number', () => {
+        expect(inventoryResources.locations!.fields.map((field) => field.key)).toEqual(['name', 'is_active'])
+        expect(
+            formPayload(inventoryResources.locations!.fields, {
+                name: 'Main',
+                address: 'Unused',
+                phone: '123',
+                email: 'old@example.com',
+                notes: 'Unused',
+            }),
+        ).toEqual({ name: 'Main' })
+        expect(inventoryResources.locations!.title).toBe('Locations')
+        const fields = inventoryResources['purchase-orders']!.fields
+        expect(formPayload(fields, { supplier_id: 1, vendor_number: '00101-A', stock_location_id: '12' }))
+            .toMatchObject({ stock_location_id: 12 })
+        expect(() => formPayload(fields, { supplier_id: 1 })).toThrow('Vendor # is required')
+        expect(formPayload(fields, { supplier_id: 1, vendor_number: '00101-A', stock_location_id: 1 }).vendor_number).toBe(
+            '00101-A',
+        )
+    })
     it('rejects fractional quantities before submitting', () => {
         expect(() => linePayload('orders', [{ product_id: 1, quantity: 1.5, unit_price: '1.00' }])).toThrow(
             'whole-number',
@@ -46,7 +66,6 @@ describe('Symfony inventory form contracts', () => {
                 quantity: 5,
                 unit_cost: '0.75',
                 supplier_sku: 'SUP',
-                serials: ['A', 'B'],
             },
         ])
     })
@@ -58,13 +77,10 @@ describe('Symfony inventory form contracts', () => {
             quantity: 5,
             unit_cost: '0.75',
             supplier_sku: '',
-            batch: '',
-            serials: [],
-            expires_at: null,
         })
         expect(linePayload('purchase-orders', lines)[0]).not.toHaveProperty('id')
         expect(canEdit('purchase-orders', { id: 1, status: 'partially_received' })).toBe(true)
-        expect(canEdit('purchase-orders', { id: 1, status: 'received' })).toBe(false)
+        expect(canEdit('purchase-orders', { id: 1, status: 'received' })).toBe(true)
         expect(canEdit('purchase-orders', { id: 1, status: 'closed' })).toBe(false)
     })
     it('counts absolute quantities including zero without sending financial fields', () => {
@@ -72,7 +88,7 @@ describe('Symfony inventory form contracts', () => {
             { product_id: 1, quantity: 0 },
         ])
     })
-    it('retains traceability while omitting internal editor state', () => {
+    it('omits legacy tracking and internal editor state', () => {
         expect(
             linePayload('stock-transfers', [
                 {
@@ -85,7 +101,7 @@ describe('Symfony inventory form contracts', () => {
                     expires_at: '2030-01-01',
                 },
             ]),
-        ).toEqual([{ product_id: 1, quantity: 2, batch: 'B', serials: ['A', 'B'], expires_at: '2030-01-01' }])
+        ).toEqual([{ product_id: 1, quantity: 2 }])
     })
     it('does not offer receipt or line edits on completed documents', () => {
         expect(workflowActions('purchase-orders', { id: 1, status: 'received' })).toEqual(['close'])
@@ -102,6 +118,9 @@ describe('Symfony inventory form contracts', () => {
 describe('inventory proxy path restrictions', () => {
     it('allows only inventory resources without traversal', async () => {
         const { inventoryProxyPath } = await import('../../shared/inventoryProxy')
+        expect(inventoryProxyPath('locations')).toBe('stock-locations')
+        expect(inventoryProxyPath('locations/4')).toBe('stock-locations/4')
+        expect(inventoryProxyPath('bins')).toBeNull()
         expect(inventoryProxyPath('products/1/attachments/2')).toBe('products/1/attachments/2')
         for (const path of [
             '../admin',
@@ -124,7 +143,7 @@ describe('sign-in failures', () => {
         expect(inventoryLoginFailure().statusMessage).toBe('Cannot connect to the inventory service.')
         expect(inventoryLoginFailure(401)).toEqual({
             statusCode: 401,
-            statusMessage: 'The access token was not accepted.',
+            statusMessage: 'The email or password was not accepted.',
         })
         expect(inventoryLoginFailure(404).statusMessage).toContain('API was not found')
         expect(inventoryLoginFailure(undefined, 'UNABLE_TO_VERIFY_LEAF_SIGNATURE').statusMessage).toContain(

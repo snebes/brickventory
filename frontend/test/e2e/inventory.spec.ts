@@ -2,13 +2,38 @@ import { test, expect, type Page } from '@playwright/test'
 const backend = 'http://127.0.0.1:4318'
 async function login(page: Page) {
     await page.goto('/login')
-    await page.getByLabel('Workspace access token').fill('frontend-test-token')
+    await page.getByLabel('Email', { exact: true }).fill('admin@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('Browser test passphrase')
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible()
 }
+async function selectLocation(page: Page) {
+    const warehouse = page.locator('#field-stock_location_id')
+    if ((await warehouse.isEnabled()) && !(await warehouse.inputValue())) {
+        await warehouse.fill('Main')
+        await page
+            .getByRole('listbox', { name: 'Locations', exact: true })
+            .getByRole('option', { name: 'Main warehouse', exact: true })
+            .click()
+    }
+}
+async function savePurchaseOrder(page: Page) {
+    await selectLocation(page)
+    const field = page.getByLabel('Vendor # *', { exact: true })
+    if (!(await field.inputValue())) await field.fill('UI-101')
+    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+}
 async function choose(page: Page, id: string, value = '1') {
-    await expect(page.locator(`#${id}`)).toBeAttached()
-    if ((await page.locator(`#${id}`).getAttribute('role')) === 'combobox') {
+    const input = page.locator(`#${id}`)
+    await expect(input).toBeAttached()
+    if ((await input.getAttribute('placeholder')) === 'Search locations…') {
+        const name = value === '2' ? 'Secondary location' : 'Main warehouse'
+        await input.fill(name)
+        await page.getByRole('listbox', { name: 'Locations', exact: true })
+            .getByRole('option', { name, exact: true }).click()
+        return
+    }
+    if ((await input.getAttribute('role')) === 'combobox') {
         await page.locator(`#${id}`).fill('BRICK-RED')
         await page.getByRole('option').filter({ hasText: 'BRICK-RED' }).click()
         return
@@ -20,14 +45,15 @@ test.beforeEach(async ({ request }) => {
     await request.get(`${backend}/__reset`)
 })
 
-test('requires sign-in, protects the proxy, and never exposes the shared token', async ({ page, request }) => {
+test('requires sign-in and protects the browser session', async ({ page, request }) => {
     expect((await request.get('/api/inventory/products')).status()).toBe(401)
     await page.goto('/products')
     await expect(page).toHaveURL(/\/login$/)
-    await page.getByLabel('Workspace access token').fill('wrong')
+    await page.getByLabel('Email', { exact: true }).fill('admin@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('wrong')
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page.getByRole('alert')).toContainText('not accepted')
-    await page.getByLabel('Workspace access token').fill('backend-error')
+    await page.getByLabel('Password', { exact: true }).fill('backend-error')
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page.getByRole('alert')).toContainText('server error')
     await expect(page.getByRole('alert')).not.toContainText('Private database diagnostic')
@@ -36,9 +62,9 @@ test('requires sign-in, protects the proxy, and never exposes the shared token',
     const session = cookies.find((cookie) => cookie.name === 'brickventory-session')!
     expect(session.httpOnly).toBe(true)
     expect(session.sameSite).toBe('Strict')
-    expect(session.value).not.toContain('frontend-test-token')
+    expect(session.value).not.toContain('bv_')
     await page.screenshot({ path: '/tmp/brickventory-overview.png', fullPage: true, animations: 'disabled' })
-    expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain('frontend-test-token')
+    expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain('bv_')
     const response = await page.request.get('/api/inventory/products')
     expect(response.status()).toBe(200)
     const crossSite = await page.request.post('/api/inventory/products', {
@@ -51,6 +77,60 @@ test('requires sign-in, protects the proxy, and never exposes the shared token',
     await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page).toHaveURL(/\/login$/)
     expect((await page.request.get('/api/inventory/products')).status()).toBe(401)
+})
+
+test('admin creates a regular user who must change their temporary password', async ({ page }) => {
+    await login(page)
+    await page.getByRole('link', { name: 'My account' }).click()
+    await page.getByLabel('Name', { exact: true }).fill('Workspace Admin')
+    await page.getByRole('button', { name: 'Save name', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Name updated.' })).toBeVisible()
+    await page.getByLabel('User name', { exact: true }).fill('Receiving Staff')
+    await page.getByLabel('User email', { exact: true }).fill('staff@example.test')
+    await page.getByLabel('New user’s temporary password', { exact: true }).fill('Staff temporary passphrase')
+    await page.getByRole('button', { name: 'Create user', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Account created for staff@example.test' })).toBeVisible()
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+
+    await page.getByLabel('Email', { exact: true }).fill('staff@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('Staff temporary passphrase')
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page).toHaveURL(/\/account$/)
+    await expect(page.getByRole('heading', { name: 'Choose a new password' })).toBeVisible()
+    expect((await page.request.get('/api/inventory/products')).status()).toBe(403)
+    await page.goto('/products')
+    await expect(page).toHaveURL(/\/account$/)
+    await page.getByLabel('Temporary password', { exact: true }).fill('Staff temporary passphrase')
+    await page.getByLabel('New password', { exact: true }).fill('Staff updated passphrase')
+    await page.getByLabel('Confirm new password', { exact: true }).fill('Staff updated passphrase')
+    await page.getByRole('button', { name: 'Change password', exact: true }).click()
+    await expect(page.getByText('Password updated. Sign in with your new password.')).toBeVisible()
+    await page.getByLabel('Email', { exact: true }).fill('staff@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('Staff updated passphrase')
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'My account' }).click()
+    await expect(page.getByText('staff@example.test · Regular user')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Create user', exact: true })).toHaveCount(0)
+})
+
+test('requests a reset email and sets a new password from the reset link', async ({ page }) => {
+    await page.goto('/login')
+    await page.getByRole('link', { name: 'Forgot your password?' }).click()
+    await expect(page.getByRole('heading', { name: 'Reset your password' })).toBeVisible()
+    await page.getByLabel('Email', { exact: true }).fill('admin@example.test')
+    await page.getByRole('button', { name: 'Send reset link' }).click()
+    await expect(page.getByText(/If an account matches/)).toBeVisible()
+
+    await page.goto('/reset-password#token=br_' + '0'.repeat(64))
+    await page.getByLabel('New password', { exact: true }).fill('Browser reset passphrase')
+    await page.getByLabel('Confirm new password', { exact: true }).fill('Browser reset passphrase')
+    await page.getByRole('button', { name: 'Set new password' }).click()
+    await expect(page.getByText('Password updated. Sign in with your new password.')).toBeVisible()
+    await page.getByLabel('Email', { exact: true }).fill('admin@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('Browser reset passphrase')
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible()
 })
 
 test('creates and edits a product using the Symfony payload', async ({ page, request }) => {
@@ -72,32 +152,164 @@ test('creates and edits a product using the Symfony payload', async ({ page, req
     expect(create.body).not.toHaveProperty('stock')
 })
 
-test('creates an order, processes it, partially ships, and records payment', async ({ page, request }) => {
+test('sorts inventory by clicking Stock and keeps sorting across pages and reloads', async ({ page, request }) => {
+    for (let index = 0; index < 28; index++) {
+        await request.post(`${backend}/api/v1/products`, {
+            headers: { Authorization: 'Bearer frontend-test-token' },
+            data: { sku: `HEADER-${index}`, name: `Header item ${index}`, stock: index, price: '1.00', details: {} },
+        })
+    }
+    await login(page)
+    await page.goto('/products?page=2&search=HEADER')
+    await expect(page.getByRole('combobox', { name: 'Sort by', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('combobox', { name: 'Direction', exact: true })).toHaveCount(0)
+    const header = page.getByRole('columnheader', { name: 'Stock', exact: true })
+    const button = header.getByRole('button', { name: 'Stock', exact: true })
+    const rows = page.locator('main tbody tr')
+    await button.click()
+    await expect(header).toHaveAttribute('aria-sort', 'ascending')
+    await expect(rows.first()).toContainText('HEADER-0')
+    await expect(page).toHaveURL(/sort_by=stock/)
+    await expect(page).toHaveURL(/sort_dir=asc/)
+    await expect(page).toHaveURL(/page=1/)
+    await expect(page.getByRole('searchbox', { name: 'Search Inventory', exact: true })).toHaveValue('HEADER')
+    await button.click()
+    await expect(header).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first()).toContainText('HEADER-27')
+    await button.click()
+    await expect(header).toHaveAttribute('aria-sort', 'ascending')
+    await page.getByRole('button', { name: 'Next →', exact: true }).click()
+    await expect(rows).toHaveCount(3)
+    await expect(rows.first()).toContainText('HEADER-25')
+    await expect(page).toHaveURL(/page=2/)
+    await page.reload()
+    await expect(header).toHaveAttribute('aria-sort', 'ascending')
+    await expect(rows.first()).toContainText('HEADER-25')
+    await button.focus()
+    await page.keyboard.press('Enter')
+    await expect(header).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first()).toContainText('HEADER-27')
+})
+
+test('sales-order columns use order dates and customer references with paged header sorting', async ({
+    page,
+    request,
+}) => {
+    const headers = { Authorization: 'Bearer frontend-test-token' }
+    for (let i = 0; i < 28; i++)
+        await request.post(`${backend}/api/v1/orders`, {
+            headers,
+            data: {
+                customer_name: `Customer-${String(27 - i).padStart(2, '0')}`,
+                customer_reference: `REF-${String(27 - i).padStart(2, '0')}`,
+                order_date: `2026-01-${String(28 - i).padStart(2, '0')}`,
+                location_id: 1,
+                items: [{ product_id: 1, quantity: 1, unit_price: String(i + 1) }],
+            },
+        })
+    await login(page)
+    await page.goto('/orders')
+    await expect(page.getByRole('combobox', { name: 'Sort by', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('combobox', { name: 'Direction', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('columnheader', { name: 'Payment status', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('columnheader', { name: 'Created at', exact: true })).toHaveCount(0)
+    await expect(page.locator('thead th')).toHaveText([
+        /Number/,
+        /Status/,
+        /^Customer\s/,
+        /Customer reference/,
+        /Total/,
+        /Order date/,
+        /View record/,
+    ])
+    const rows = page.locator('main tbody tr'),
+        date = page.getByRole('columnheader', { name: 'Order date', exact: true }),
+        dateButton = date.getByRole('button', { name: 'Order date', exact: true })
+    await expect(date).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first().getByRole('link', { name: 'ORDERS-1', exact: true })).toBeVisible()
+    await expect(rows.first()).toContainText('Customer-27')
+    await expect(rows.first()).toContainText('REF-27')
+    await dateButton.click()
+    await expect(date).toHaveAttribute('aria-sort', 'ascending')
+    await expect(rows.first().getByRole('link', { name: 'ORDERS-28', exact: true })).toBeVisible()
+    await dateButton.click()
+    await expect(date).toHaveAttribute('aria-sort', 'descending')
+    await page.getByRole('button', { name: 'Next →', exact: true }).click()
+    await expect(page).toHaveURL(/page=2/)
+    await expect(rows.first().getByRole('link', { name: 'ORDERS-26', exact: true })).toBeVisible()
+    await page.reload()
+    await expect(date).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first().getByRole('link', { name: 'ORDERS-26', exact: true })).toBeVisible()
+    for (const [name, field] of [
+        ['Customer reference', 'customer_reference'],
+        ['Customer', 'customer_id'],
+        ['Number', 'number'],
+        ['Status', 'status'],
+        ['Total', 'total'],
+    ]) {
+        const header = page.getByRole('columnheader', { name, exact: true }),
+            button = header.getByRole('button', { name, exact: true })
+        await button.click()
+        await expect(header).toHaveAttribute('aria-sort', 'ascending')
+        await expect(page).toHaveURL(new RegExp(`sort_by=${field}`))
+        await expect(page).toHaveURL(/page=1/)
+        await button.click()
+        await expect(header).toHaveAttribute('aria-sort', 'descending')
+    }
+    await expect(rows.first().getByRole('link', { name: 'ORDERS-28', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Clear', exact: true }).click()
+    await expect(date).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first().getByRole('link', { name: 'ORDERS-1', exact: true })).toBeVisible()
+})
+
+test('creates a non-posting sales order, partially fulfills and corrects it, and records payment', async ({
+    page,
+    request,
+}) => {
     await login(page)
     await page.goto('/orders/new')
-    await page.getByLabel('Customer name', { exact: true }).fill('Walk-in buyer')
-    await choose(page, 'field-location_id')
-    await page.getByRole('button', { name: '+ Add line', exact: true }).click()
-    await choose(page, 'product-0')
-    await page.locator('#quantity-0').fill('3')
-    await page.getByLabel('Unit price *', { exact: true }).fill('1.25')
-    await page.getByRole('button', { name: 'Save order', exact: true }).click()
+    await page.locator('#field-customer_name').fill('Walk-in buyer')
+    const location = page.getByRole('combobox', { name: /Ship-from location/ })
+    await location.fill('Missing location')
+    await expect(page.getByText('No locations found.', { exact: true })).toBeVisible()
+    await expect(location).toHaveJSProperty('validationMessage', 'Select an active location from the results.')
+    await expect(page.getByRole('button', { name: /Create location|Add location/ })).toHaveCount(0)
+    await location.fill('Main')
+    await expect(page.getByRole('listbox', { name: 'Locations' }).getByRole('option', { name: 'Main warehouse' })).toBeVisible()
+    await location.press('ArrowDown')
+    await location.press('Enter')
+    await expect(location).toHaveValue('Main warehouse')
+    await choose(page, 'sales-item-0')
+    await expect(page.getByRole('cell', { name: '10', exact: true })).toBeVisible()
+    await choose(page, 'field-stock_location_id', '2')
+    await expect(page.locator('tr').filter({ has: page.locator('#sales-item-0') }).locator('td').nth(2)).toHaveText('0')
+    await choose(page, 'field-stock_location_id')
+    await expect(page.getByRole('cell', { name: '10', exact: true })).toBeVisible()
+    await page.locator('#sales-quantity-0').fill('3')
+    await page.locator('#sales-rate-0').fill('.1234567890')
+    await page.getByRole('button', { name: 'Save sales order', exact: true }).click()
     await expect(page.getByRole('heading', { name: /ORDERS-1/ })).toBeVisible()
-    await page.getByRole('button', { name: 'Process', exact: true }).click()
-    await page.getByRole('button', { name: 'Confirm process', exact: true }).click()
-    await page.getByRole('button', { name: 'Ship', exact: true }).click()
-    await page.getByLabel('Quantity (up to 3)').fill('1')
-    await page.getByRole('button', { name: 'Confirm ship', exact: true }).click()
-    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.getByRole('link', { name: 'Fulfill order', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'New item fulfillment', exact: true })).toBeVisible()
+    await expect(page.getByLabel('Quantity for fulfillment line 1', { exact: true })).toHaveValue('3')
+    await expect(page.getByRole('columnheader', { name: 'Available at location' })).toBeVisible()
+    await expect(page.getByRole('cell', { name: '10', exact: true })).toBeVisible()
+    await page.getByLabel('Quantity for fulfillment line 1', { exact: true }).fill('1')
+    await page.getByRole('button', { name: 'Save fulfillment', exact: true }).click()
+    await expect(page).toHaveURL(/\/shipments\/1$/)
+    await page.getByRole('button', { name: 'Edit fulfillment', exact: true }).click()
+    await page.getByLabel('Quantity for fulfillment line 1', { exact: true }).fill('2')
+    await page.getByRole('button', { name: 'Save fulfillment', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Edit fulfillment', exact: true })).toBeVisible()
+    await page.goto('/orders/1')
     await page.getByRole('button', { name: 'Record payment', exact: true }).click()
     await page.getByLabel('Amount', { exact: true }).fill('2.50')
     await page.getByRole('button', { name: 'Confirm pay', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const state = await (await request.get(`${backend}/__state`)).json()
-    expect(state.records.orders[0].items[0].shipped_quantity).toBe(1)
-    expect(state.requests.find((entry: any) => entry.path.endsWith('/ship')).body).toEqual({
-        items: [{ id: 1, quantity: 1 }],
-    })
+    expect(state.records.orders[0].items[0].shipped_quantity).toBe(2)
+    expect(state.records['item-fulfillments']).toHaveLength(1)
+    expect(state.records.orders[0].items[0].unit_price).toBe('0.1235')
 })
 
 test('receives a purchase order immediately after saving by document line ID', async ({ page, request }) => {
@@ -109,17 +321,236 @@ test('receives a purchase order immediately after saving by document line ID', a
     await choose(page, 'product-0')
     await page.locator('#quantity-0').fill('5')
     await page.locator('#price-0').fill('0.75')
-    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await selectLocation(page)
+    await savePurchaseOrder(page)
+    await expect(page.locator('.po-received-count').first()).toHaveText('0 of 5 received')
     await page.getByRole('button', { name: 'Receive', exact: true }).click()
-    await page.getByLabel('Quantity (up to 5)').fill('2')
-    await choose(page, 'receive-1', '2')
-    await page.getByRole('button', { name: 'Confirm receive', exact: true }).click()
+    await page.getByLabel('Quantity to receive for line 1').fill('2')
+    await expect(page.getByRole('dialog')).toContainText('Location: Main warehouse')
+    await expect(
+        page.getByRole('dialog').getByRole('columnheader', { name: /Tracking|Receiving bin/ }),
+    ).toHaveCount(0)
+    await expect(page.getByRole('dialog').getByRole('combobox')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Save item receipt', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('.po-received-count').first()).toHaveText('2 of 5 received')
     const state = await (await request.get(`${backend}/__state`)).json()
     expect(state.records['purchase-orders'][0].status).toBe('partially_received')
-    expect(state.requests.find((entry: any) => entry.path.endsWith('/receive')).body).toEqual({
-        items: [{ id: 1, quantity_to_receive: 2, receiving_location_id: 2 }],
+    expect(
+        state.requests.find((entry: any) => entry.method === 'POST' && entry.path.endsWith('/item-receipts')).body,
+    ).toMatchObject({
+        items: [{ id: 1, quantity_to_receive: 2 }],
     })
+    expect(state.records['item-receipts']).toHaveLength(1)
+    await expect(page.getByRole('columnheader', { name: 'Quantity received', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Receive', exact: true }).click()
+    await expect(page.getByLabel('Quantity to receive for line 1')).toHaveValue('3')
+    await page.getByLabel('Quantity to receive for line 1').fill('4')
+    await expect(page.getByRole('dialog')).toContainText('Location: Main warehouse')
+    await expect(
+        page.getByRole('dialog').getByRole('columnheader', { name: /Tracking|Receiving bin/ }),
+    ).toHaveCount(0)
+    await expect(page.getByRole('dialog').getByRole('combobox')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Save item receipt', exact: true }).click()
+    await expect(page.getByRole('alertdialog')).toContainText('1 extra')
+    expect((await (await request.get(`${backend}/__state`)).json()).records['item-receipts']).toHaveLength(1)
+    await page.getByRole('button', { name: 'Review quantities', exact: true }).click()
+    await page.getByRole('button', { name: 'Save item receipt', exact: true }).click()
+    await page.getByRole('button', { name: 'Confirm and save over-receipt', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('.po-received-count').first()).toHaveText('6 of 5 received')
+    await expect(page.getByRole('button', { name: 'Receive', exact: true })).toHaveCount(0)
+    await page.getByRole('link', { name: 'IR-2', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'IR-2', exact: true })).toBeVisible()
+    await expect(page.getByText('Over-receipt explicitly confirmed when posted.')).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Edit', exact: true })).toHaveCount(0)
+    expect((await (await request.get(`${backend}/__state`)).json()).records['item-receipts']).toHaveLength(2)
+})
+
+async function receivedPo(request: any, quantities = [5, 3]) {
+    const headers = { Authorization: 'Bearer frontend-test-token' }
+    const po = (
+        await (
+            await request.post(`${backend}/api/v1/purchase-orders`, {
+                headers,
+                data: {
+                    supplier_id: 1,
+                    vendor_number: 'CORRECTION-PO',
+                    warehouse_id: 1,
+                    items: quantities.map((quantity, index) => ({
+                        product_id: 1,
+                        quantity,
+                        unit_cost: index === 0 ? '0.1235' : '0.8765',
+                    })),
+                },
+            })
+        ).json()
+    ).data
+    const receipt = (
+        await (
+            await request.post(`${backend}/api/v1/purchase-orders/${po.id}/item-receipts`, {
+                headers,
+                data: {
+                    request_id: '11111111-2222-4333-8444-555555555555',
+                    edit_token: po.edit_token,
+                    items: quantities.map((quantity, index) => ({ id: index + 1, quantity_to_receive: quantity })),
+                },
+            })
+        ).json()
+    ).data
+    return { po, receipt, headers }
+}
+
+test('edits receipt quantities, removes rows and safely changes received PO quantity and rate', async ({
+    page,
+    request,
+}) => {
+    const { po, receipt } = await receivedPo(request)
+    await login(page)
+    await page.goto(`/item-receipts/${receipt.id}`)
+    await page.getByRole('button', { name: 'Edit item receipt', exact: true }).click()
+    await page.getByLabel('Received quantity for line 1', { exact: true }).fill('2')
+    await page.getByRole('button', { name: 'Remove receipt line 2', exact: true }).click()
+    await page.getByRole('button', { name: 'Save receipt changes', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Edit item receipt', exact: true })).toBeVisible()
+    await expect(page.getByText('Correction history (1)', { exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'View purchase order', exact: true }).click()
+    await expect(page.getByText('partially received', { exact: true }).first()).toBeVisible()
+    await expect(page.locator('.po-received-count').first()).toHaveText('2 of 5 received')
+    await page.getByRole('link', { name: 'Edit', exact: true }).click()
+    await expect(page.locator('#product-0')).toBeDisabled()
+    await expect(page.locator('#price-0')).toBeEnabled()
+    await expect(page.getByRole('button', { name: 'Remove line 1', exact: true })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Remove line 2', exact: true })).toBeEnabled()
+    await expect(page.locator('#quantity-0')).toHaveAttribute('min', '2')
+    await page.locator('#quantity-0').fill('1')
+    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await expect(page.locator('#quantity-0:invalid')).toHaveCount(1)
+    await page.locator('#quantity-0').fill('4')
+    await page.locator('#price-0').fill('.3333333333')
+    await page.keyboard.press('Tab')
+    await savePurchaseOrder(page)
+    await expect(page).toHaveURL(new RegExp(`/purchase-orders/${po.id}$`))
+    const state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['purchase-orders'][0].items[0]).toMatchObject({
+        quantity: 4,
+        received_quantity: 2,
+        unit_price: '0.3333',
+    })
+    expect(state.records['purchase-orders'][0].items[1].received_quantity).toBe(0)
+    expect(state.records['item-receipts'][0].items[0].unit_cost).toBe('0.1235')
+    expect(state.records.products[0].stock).toBe(12)
+})
+
+test('voids an item receipt by removing all rows and reopens the linked purchase order', async ({ page, request }) => {
+    const { receipt } = await receivedPo(request, [3])
+    await login(page)
+    await page.goto(`/item-receipts/${receipt.id}`)
+    await page.getByRole('button', { name: 'Edit item receipt', exact: true }).click()
+    await page.getByRole('button', { name: 'Remove receipt line 1', exact: true }).click()
+    await page.getByRole('button', { name: 'Save receipt changes', exact: true }).click()
+    await expect(page.getByRole('dialog')).toContainText('void the receipt')
+    await page.getByRole('button', { name: 'Confirm and save correction', exact: true }).click()
+    await expect(page.getByText('Item receipt · Voided', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Edit item receipt', exact: true })).toHaveCount(0)
+    await page.getByRole('link', { name: 'View purchase order', exact: true }).click()
+    await expect(page.getByText('pending receipt', { exact: true }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Receive', exact: true })).toBeVisible()
+    await expect(page.locator('.po-received-count').first()).toHaveText('0 of 3 received')
+    const state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['item-receipts']).toHaveLength(1)
+    expect(state.records['item-receipts'][0].status).toBe('voided')
+    expect(state.records.products[0].stock).toBe(10)
+})
+
+test('confirms receipt overages and preserves corrections when another editor changes the receipt', async ({
+    page,
+    request,
+}) => {
+    const { receipt, headers } = await receivedPo(request, [5])
+    await login(page)
+    await page.goto(`/item-receipts/${receipt.id}`)
+    await page.getByRole('button', { name: 'Edit item receipt', exact: true }).click()
+    await page.getByLabel('Received quantity for line 1', { exact: true }).fill('6')
+    await page.getByRole('button', { name: 'Save receipt changes', exact: true }).click()
+    await expect(page.getByRole('dialog')).toContainText('exceed the purchase order')
+    await page.getByRole('button', { name: 'Confirm and save correction', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Edit item receipt', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Edit item receipt', exact: true }).click()
+    await page.getByLabel('Received quantity for line 1', { exact: true }).fill('4')
+    const fresh = (await (await request.get(`${backend}/api/v1/item-receipts/${receipt.id}`, { headers })).json()).data
+    await request.patch(`${backend}/api/v1/item-receipts/${receipt.id}`, {
+        headers,
+        data: {
+            request_id: '22222222-3333-4444-8555-666666666666',
+            edit_token: fresh.edit_token,
+            items: [{ id: 1, quantity_to_receive: 3 }],
+        },
+    })
+    await page.getByRole('button', { name: 'Save receipt changes', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('changed')
+    await expect(page.getByLabel('Received quantity for line 1', { exact: true })).toHaveValue('4')
+    await expect(page.getByRole('button', { name: 'Save receipt changes', exact: true })).toBeDisabled()
+    await page.getByRole('button', { name: 'Reload latest receipt', exact: true }).click()
+    await expect(page.getByLabel('Received quantity for line 1', { exact: true })).toHaveValue('3')
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    const state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['item-receipts'][0].total_quantity).toBe(3)
+    expect(state.records['item-receipts'][0].items[0].quantity_to_receive).toBe(3)
+})
+
+test('receipt drafts prefill outstanding lines and cancellation leaves the PO unchanged', async ({ page, request }) => {
+    const response = await request.post(`${backend}/api/v1/purchase-orders`, {
+        headers: { Authorization: 'Bearer frontend-test-token' },
+        data: {
+            supplier_id: 1,
+            vendor_number: 'RECEIPT-DRAFT',
+            warehouse_id: 1,
+            items: [
+                { product_id: 1, quantity: 5, unit_price: '0.75' },
+                { product_id: 1, quantity: 2, unit_price: '0.75' },
+            ],
+        },
+    })
+    const po = (await response.json()).data
+    await request.post(`${backend}/api/v1/purchase-orders/${po.id}/receive`, {
+        headers: { Authorization: 'Bearer frontend-test-token' },
+        data: {
+            items: [
+                { id: 1, quantity_to_receive: 2, receiving_location_id: 2 },
+                { id: 2, quantity_to_receive: 2, receiving_location_id: 2 },
+            ],
+        },
+    })
+    await login(page)
+    await page.goto(`/purchase-orders/${po.id}`)
+    await page.getByRole('button', { name: 'Receive', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.locator('tbody tr')).toHaveCount(1)
+    await expect(page.getByLabel('Quantity to receive for line 1')).toHaveValue('3')
+    await expect(dialog).toContainText('Location: Main warehouse')
+    expect(await dialog.getByRole('columnheader').allTextContents()).toEqual([
+        'SKU',
+        'Product',
+        'Ordered',
+        'Previously received',
+        'Remaining',
+        'Quantity to receive',
+    ])
+    await expect(page.locator('#receipt-date')).toHaveValue('2026-11-18')
+    await page.getByLabel('Quantity to receive for line 1').fill('1')
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    const state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['item-receipts']).toHaveLength(1)
+    expect(state.records['purchase-orders'][0].items.map((line: any) => line.received_quantity)).toEqual([2, 2])
+    await page.getByRole('button', { name: 'Receive', exact: true }).click()
+    await expect(page.getByLabel('Quantity to receive for line 1')).toHaveValue('3')
+    await page.getByRole('button', { name: 'Save item receipt', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.goto('/item-receipts')
+    await expect(page.getByRole('link', { name: 'IR-2', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: '+ New item receipt' })).toHaveCount(0)
 })
 
 test('supports mobile navigation without horizontal page overflow', async ({ page }) => {
@@ -147,8 +578,8 @@ test('creates contacts and completes a stock transfer', async ({ page, request }
         await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
     }
     await page.goto('/stock-transfers/new')
-    await choose(page, 'field-from_location_id')
-    await choose(page, 'field-to_location_id', '2')
+    await choose(page, 'field-from_stock_location_id')
+    await choose(page, 'field-to_stock_location_id', '2')
     await page.getByRole('button', { name: '+ Add line', exact: true }).click()
     await choose(page, 'product-0')
     await page.locator('#quantity-0').fill('2')
@@ -169,7 +600,7 @@ test('creates contacts and completes a stock transfer', async ({ page, request }
 test('creates a zero physical count and a customer return request', async ({ page, request }) => {
     await login(page)
     await page.goto('/stock-audits/new')
-    await choose(page, 'field-location_id')
+    await choose(page, 'field-stock_location_id')
     await page.getByRole('button', { name: '+ Add line', exact: true }).click()
     await choose(page, 'product-0')
     await page.locator('#quantity-0').fill('0')
@@ -192,7 +623,7 @@ test('creates a zero physical count and a customer return request', async ({ pag
     expect(
         state.requests.find((entry: any) => entry.method === 'POST' && entry.path === '/api/v1/order-returns').body
             .items,
-    ).toEqual([{ id: 1, quantity: 1, receiving_location_id: 2 }])
+    ).toMatchObject([{ id: 1, quantity: 1, receiving_stock_location_id: 2 }])
 })
 
 test('uses a flat product catalog with no variation entry points', async ({ page, request }) => {
@@ -212,15 +643,14 @@ test('uses a flat product catalog with no variation entry points', async ({ page
     expect(state.requests.some((entry: any) => entry.path.includes('/variants'))).toBe(false)
 })
 
-test('dashboard metrics, stock review, reorder drafts and browser preferences', async ({ page, request }) => {
+test('dashboard metrics, backorders, reorder drafts and browser preferences', async ({ page, request }) => {
     await login(page)
     await expect(page.getByTestId('dashboard-metric-products')).toContainText('1')
     await expect(page.getByTestId('dashboard-metric-value')).toContainText('$2.50')
     await expect(page.getByTestId('dashboard-metric-revenue')).toContainText('€5.00')
-    await expect(page.getByRole('heading', { name: 'Replenishment', exact: true })).toBeVisible()
-    await page.getByRole('button', { name: 'Review stock: Red brick' }).click()
-    await expect(page.getByRole('dialog')).toContainText('3 units below')
-    await page.getByRole('link', { name: 'Prepare purchase order', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Backordered Inventory', exact: true })).toBeVisible()
+    await expect(page.getByText('No backordered inventory.', { exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Prepare order', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'New purchase order', exact: true })).toBeVisible()
     await expect(page.locator('#field-supplier_id')).toHaveValue('Brick supply')
     await expect(page.locator('#product-0')).toHaveValue('BRICK-RED')
@@ -237,9 +667,50 @@ test('dashboard metrics, stock review, reorder drafts and browser preferences', 
     await expect(page.getByRole('heading', { name: 'Recent products', exact: true })).toHaveCount(0)
     await page.screenshot({ path: '/tmp/brickventory-dashboard.png', fullPage: true, animations: 'disabled' })
     await page.setViewportSize({ width: 390, height: 844 })
-    await expect(page.getByRole('heading', { name: 'Replenishment', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Backordered Inventory', exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: '/tmp/brickventory-dashboard-mobile.png', fullPage: true, animations: 'disabled' })
+})
+
+test('dashboard backorders paginate and download all items as CSV', async ({ page, request }) => {
+    for (let index = 1; index <= 23; index++) {
+        await request.post(`${backend}/api/v1/products`, {
+            headers: { Authorization: 'Bearer frontend-test-token' },
+            data: {
+                sku: `BACK-${index}`,
+                name: `Backordered item ${index}`,
+                stock: -index,
+                price: '1.00',
+                details: {},
+            },
+        })
+    }
+    await login(page)
+    const section = page.getByRole('region', { name: 'Backordered Inventory', exact: true })
+    await expect(section.locator('tbody tr')).toHaveCount(20)
+    await expect(section.getByRole('status')).toContainText('Showing 1–20 of 23 items')
+    await expect(section.getByRole('status')).toContainText('276 units needed')
+    await section.getByRole('button', { name: 'Next backorders', exact: true }).click()
+    await expect(section.locator('tbody tr')).toHaveCount(3)
+    await expect(section.getByRole('link', { name: 'Backordered item 23', exact: true })).toBeVisible()
+    const downloadPromise = page.waitForEvent('download')
+    await section.getByRole('link', { name: 'Download backordered inventory CSV', exact: true }).click()
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toBe('backordered-inventory.csv')
+    const file = await download.path()
+    const fs = await import('node:fs/promises')
+    const csv = await fs.readFile(file!, 'utf8')
+    expect(csv.trim().split(/\r?\n/)).toHaveLength(24)
+    expect(csv).toContain('BACK-1')
+    expect(csv).toContain('BACK-23')
+    await section.getByRole('button', { name: 'Previous backorders', exact: true }).click()
+    await expect(section.getByRole('link', { name: 'Backordered item 1', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Customize', exact: true }).click()
+    await page.getByRole('dialog').getByLabel('Backordered Inventory', { exact: true }).uncheck()
+    await page.getByRole('button', { name: 'Save dashboard', exact: true }).click()
+    await expect(section).toHaveCount(0)
+    await page.reload()
+    await expect(section).toHaveCount(0)
 })
 
 test('links a primary supplier and reviews replenishment before creating a draft', async ({ page, request }) => {
@@ -261,6 +732,7 @@ test('links a primary supplier and reviews replenishment before creating a draft
     await expect(page.getByRole('dialog')).toContainText('0.50 USD')
     let state = await (await request.get(`${backend}/__state`)).json()
     expect(state.records['purchase-orders']).toHaveLength(0)
+    await page.getByLabel('Vendor # for Brick supply (USD)', { exact: true }).fill('REORDER-101')
     await page.getByRole('button', { name: 'Create purchase orders', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(page.getByRole('heading', { name: '1 purchase order created', exact: true })).toBeVisible()
@@ -293,10 +765,12 @@ test('bulk adjusts prices, duplicates a product and configures warehouse levels'
     await page.getByLabel('New SKU', { exact: true }).fill('COPY-RED')
     await page.getByRole('button', { name: 'Create product copy', exact: true }).click()
     await expect(page).toHaveURL(/\/products\/2$/)
-    await page.getByLabel('min stock', { exact: true }).fill('5')
-    await page.getByLabel('max stock', { exact: true }).fill('20')
-    await page.getByRole('button', { name: 'Save Main warehouse levels', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Active warehouse', exact: true }).selectOption('1')
+    const saveLevels = page.getByRole('button', { name: 'Save Main warehouse levels', exact: true })
+    const levels = page.locator('form').filter({ has: saveLevels })
+    await levels.getByLabel('min stock', { exact: true }).fill('5')
+    await levels.getByLabel('max stock', { exact: true }).fill('20')
+    await saveLevels.click()
+    await page.getByRole('combobox', { name: 'Active location', exact: true }).selectOption('1')
     await page.goto('/stock-balances')
     await expect
         .poll(async () => {
@@ -306,14 +780,16 @@ test('bulk adjusts prices, duplicates a product and configures warehouse levels'
         .toBe(true)
 })
 
-test('schedules, records and reviews a physical stock count', async ({ page }) => {
+test('records and reviews a manual stock count without a scheduling page', async ({ page }) => {
     await login(page)
-    await page.goto('/cycle-counts')
-    await page.getByRole('button', { name: 'New count schedule', exact: true }).click()
-    await page.getByLabel('Schedule name', { exact: true }).fill('Weekly bins')
-    await page.getByRole('button', { name: 'Save schedule', exact: true }).click()
-    await page.getByRole('button', { name: 'Run count now', exact: true }).click()
-    await page.getByRole('status').getByRole('link', { name: 'COUNT-1', exact: true }).click()
+    await expect(page.getByRole('link', { name: 'Cycle counts', exact: true })).toHaveCount(0)
+    expect((await page.goto('/cycle-counts'))?.status()).toBe(404)
+    await page.goto('/stock-audits/new')
+    await choose(page, 'field-stock_location_id')
+    await page.getByRole('button', { name: '+ Add line', exact: true }).click()
+    await choose(page, 'product-0')
+    await page.locator('#quantity-0').fill('0')
+    await page.getByRole('button', { name: 'Save stock count', exact: true }).click()
     await page.getByLabel('Physical quantity', { exact: true }).fill('8')
     await page.getByRole('button', { name: 'Record count for line 1', exact: true }).click()
     await page.getByRole('button', { name: 'Review line 1', exact: true }).click()
@@ -322,51 +798,112 @@ test('schedules, records and reviews a physical stock count', async ({ page }) =
     await expect(page.getByText(/8 units/)).toBeVisible()
 })
 
-test('registers and reserves serial stock', async ({ page, request }) => {
+test('omits stock tracking controls from product and adjustment forms', async ({ page }) => {
     await login(page)
-    await request.patch(`${backend}/api/v1/products/1`, {
-        headers: { Authorization: 'Bearer frontend-test-token' },
-        data: { tracking: 'serial' },
-    })
-    await page.goto('/products/1')
-    await page.getByRole('button', { name: 'Register serial', exact: true }).click()
-    await page.getByLabel('Serial number', { exact: true }).fill('SER-100')
-    await choose(page, 'serial-location')
-    await page.getByRole('button', { name: 'Save serial registration', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Availability', exact: true }).selectOption('reserved')
-    await page.getByRole('button', { name: 'Save SER-100', exact: true }).click()
-    await expect
-        .poll(async () => {
-            const state = await (await request.get(`${backend}/__state`)).json()
-            return state.requests.some(
-                (r: any) => r.method === 'PATCH' && r.path.endsWith('/serials/SER-100') && r.body.status === 'reserved',
-            )
-        })
-        .toBe(true)
+    await page.goto('/products/1/edit')
+    await expect(page.getByLabel('Stock tracking')).toHaveCount(0)
+    await page.goto('/stock-adjustments/new')
+    await expect(page.getByLabel(/Batch|Serials|Expiry/)).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Batches & serials' })).toHaveCount(0)
 })
 
-test('fulfillment shows shipment documents and updates tracking', async ({ page, request }) => {
+test('pastes sales-order items, corrects validation errors, and appends without changing fulfilled lines', async ({
+    page,
+    request,
+}) => {
     await login(page)
     const headers = { Authorization: 'Bearer frontend-test-token' }
-    const order = await (
-        await request.post(`${backend}/api/v1/orders`, {
-            headers,
-            data: { customer_name: 'Buyer', location_id: 1, items: [{ product_id: 1, quantity: 2 }] },
-        })
-    ).json()
-    await request.post(`${backend}/api/v1/orders/${order.data.id}/ship`, {
+    const order = (
+        await (
+            await request.post(`${backend}/api/v1/orders`, {
+                headers,
+                data: {
+                    customer_name: 'Paste buyer',
+                    location_id: 1,
+                    items: [{ product_id: 1, quantity: 3, unit_price: '2.3456' }],
+                },
+            })
+        ).json()
+    ).data
+    await request.post(`${backend}/api/v1/orders/${order.id}/item-fulfillments`, {
         headers,
-        data: { items: [{ id: 1, quantity: 1 }], carrier: 'Manual' },
+        data: {
+            edit_token: order.edit_token,
+            request_id: crypto.randomUUID(),
+            status: 'shipped',
+            items: [{ id: 1, quantity: 1 }],
+        },
     })
-    await page.goto('/shipments')
-    await expect(page.getByRole('link', { name: 'Download packing slip', exact: true })).toHaveAttribute(
+    await page.goto(`/orders/${order.id}/edit`)
+    const before = (await (await request.get(`${backend}/__state`)).json()).records.orders[0].items[0]
+    await page.getByRole('button', { name: 'Paste items', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('Item, Quantity, Unit price')
+    await dialog
+        .getByLabel('Items from Excel or CSV', { exact: true })
+        .fill('Item,Quantity,Unit Price\nBRICK-RED,2,.1234567890\nMISSING,0,bad')
+    await dialog.getByRole('button', { name: 'Validate items', exact: true }).click()
+    await expect(dialog.getByRole('button', { name: 'Append 2 items', exact: true })).toBeDisabled()
+    await dialog.getByLabel('Item in pasted row 3', { exact: true }).fill('BRICK-RED')
+    await dialog.getByRole('option').filter({ hasText: 'BRICK-RED' }).click()
+    await dialog.getByLabel('Quantity in pasted row 3', { exact: true }).fill('4')
+    await dialog.getByLabel('Unit price in pasted row 3', { exact: true }).fill('.07')
+    await dialog.getByRole('button', { name: 'Validate corrections', exact: true }).click()
+    await expect(dialog.getByRole('button', { name: 'Append 2 items', exact: true })).toBeEnabled()
+    expect((await (await request.get(`${backend}/__state`)).json()).records.orders[0].items).toHaveLength(1)
+    await dialog.getByRole('button', { name: 'Append 2 items', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('#sales-item-0')).toBeDisabled()
+    await expect(page.locator('#sales-quantity-0')).toHaveValue('3')
+    await expect(page.locator('#sales-rate-0')).toHaveValue('2.35')
+    await expect(page.locator('#sales-item-3')).toBeFocused()
+    await page.getByRole('button', { name: 'Save sales order', exact: true }).click()
+    await expect(page).toHaveURL(`/orders/${order.id}`)
+    const state = await (await request.get(`${backend}/__state`)).json()
+    const lines = state.records.orders[0].items
+    expect(lines).toHaveLength(3)
+    expect(lines[0]).toMatchObject(before)
+    expect(lines.slice(1).map((l: any) => [l.product_id, l.quantity, l.unit_price])).toEqual([
+        [1, 2, '0.1235'],
+        [1, 4, '0.07'],
+    ])
+    expect(state.records['item-fulfillments'][0].items[0].quantity).toBe(1)
+    await page.goto(`/orders/${order.id}/edit`)
+    await page.getByRole('button', { name: 'Paste items', exact: true }).click()
+    await dialog.getByLabel('Items from Excel or CSV', { exact: true }).fill('BRICK-RED\t2\t1.00')
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Paste items', exact: true })).toBeFocused()
+    expect((await (await request.get(`${backend}/__state`)).json()).records.orders[0].items).toHaveLength(3)
+})
+
+test('fulfillment queue supports pick, pack, ship and package tracking', async ({ page, request }) => {
+    await login(page)
+    const headers = { Authorization: 'Bearer frontend-test-token' }
+    await request.post(`${backend}/api/v1/orders`, {
+        headers,
+        data: { customer_name: 'Buyer', location_id: 1, items: [{ product_id: 1, quantity: 2 }] },
+    })
+    await page.goto('/shipments?view=orders')
+    await page.getByRole('link', { name: 'Fulfill order', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('picked')
+    await page.getByRole('button', { name: 'Save fulfillment', exact: true }).click()
+    await expect(page).toHaveURL(/\/shipments\/1$/)
+    await page.getByRole('button', { name: 'Edit fulfillment', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('packed')
+    await page.getByRole('button', { name: 'Save fulfillment', exact: true }).click()
+    await page.getByRole('button', { name: 'Edit fulfillment', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('shipped')
+    await page.getByLabel('Carrier', { exact: true }).fill('Manual')
+    await page.getByRole('button', { name: 'Add package', exact: true }).click()
+    await page.getByLabel('Tracking number', { exact: true }).fill('TRACK-100')
+    await page.getByRole('button', { name: 'Save fulfillment', exact: true }).click()
+    await expect(page.getByRole('link', { name: 'Packing slip', exact: true })).toHaveAttribute(
         'href',
         /shipments\/1\/packing-slip$/,
     )
-    await page.getByRole('button', { name: 'Update tracking', exact: true }).click()
-    await page.getByLabel('Tracking number', { exact: true }).fill('TRACK-100')
-    await page.getByRole('button', { name: 'Save shipment tracking', exact: true }).click()
-    await expect(page.getByText(/Manual TRACK-100/)).toBeVisible()
+    await page.goto('/shipments')
+    await expect(page.getByText('Manual TRACK-100', { exact: true })).toBeVisible()
 })
 
 test('queues product CSVs and can leave, cancel and resume the background import', async ({ page, request }) => {
@@ -412,7 +949,7 @@ test('creates a name-only vendor inline without losing the purchase order', asyn
     await expect(vendor).toHaveValue('New inline vendor')
     await expect(page.getByLabel('Memo', { exact: true })).toHaveValue('Keep my unfinished order')
     await expect(page.locator('#quantity-0')).toHaveValue('7')
-    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await savePurchaseOrder(page)
     await expect(page).toHaveURL(/\/purchase-orders\/1$/)
     const state = await (await request.get(`${backend}/__state`)).json()
     expect(state.requests.find((r: any) => r.method === 'POST' && r.path === '/api/v1/vendors').body).toEqual({
@@ -449,7 +986,7 @@ test('purchase orders start pending receipt and can close and reopen', async ({ 
     const result = await (
         await request.post(`${backend}/api/v1/purchase-orders`, {
             headers,
-            data: { supplier_id: 1, items: [{ product_id: 1, quantity: 5 }] },
+            data: { supplier_id: 1, vendor_number: 'API-101', items: [{ product_id: 1, quantity: 5 }] },
         })
     ).json()
     await page.goto(`/purchase-orders/${result.data.id}`)
@@ -463,7 +1000,7 @@ test('purchase orders start pending receipt and can close and reopen', async ({ 
     await expect(page.getByRole('button', { name: 'Receive', exact: true })).toBeVisible()
 })
 
-test('purchase-order layout shows the five item fields and has no approval controls', async ({ page }) => {
+test('purchase-order layout pins the SKU and has no approval controls', async ({ page }) => {
     await login(page)
     await page.goto('/purchase-orders/new')
     await expect(page.getByRole('heading', { name: 'Primary information', exact: true })).toBeVisible()
@@ -474,8 +1011,10 @@ test('purchase-order layout shows the five item fields and has no approval contr
     await choose(page, 'product-0')
     await expect(page.locator('#product-0')).toHaveValue('BRICK-RED')
     expect(await page.getByRole('columnheader').allTextContents()).toEqual([
-        'Item',
+        'SKU',
+        'Product',
         'Quantity',
+        'Quantity received',
         'Rate',
         'Amount',
         'Vendor SKU',
@@ -485,14 +1024,23 @@ test('purchase-order layout shows the five item fields and has no approval contr
     await page.locator('#price-0').fill('1.25')
     await expect(page.locator('.po-total')).toContainText('3.75')
     await page.screenshot({ path: '/tmp/brickventory-po-editor.png', fullPage: true, animations: 'disabled' })
-    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await savePurchaseOrder(page)
     await expect(page.getByRole('button', { name: 'Submit', exact: true })).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Related records', exact: true })).toBeVisible()
     await expect(page.locator('.po-product').first()).toContainText('BRICK-RED')
     await expect(page.locator('.po-item-name').first().first()).toContainText('Red brick')
     await page.screenshot({ path: '/tmp/brickventory-po-detail.png', fullPage: true, animations: 'disabled' })
     await page.setViewportSize({ width: 390, height: 844 })
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    const items = page.getByRole('region', { name: 'Purchase order line items' })
+    const sku = items.getByRole('link', { name: 'BRICK-RED', exact: true })
+    await expect(items.locator('tbody tr')).toHaveCount(1)
+    const left = await sku.evaluate((element) => element.getBoundingClientRect().left)
+    await items.evaluate((element) => {
+        element.scrollLeft = element.scrollWidth
+    })
+    expect(await items.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
+    expect(await sku.evaluate((element) => element.getBoundingClientRect().left)).toBeCloseTo(left, 0)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
 test('partially received purchase orders allow safe edits and preserve unsaved work on conflict', async ({
@@ -505,7 +1053,12 @@ test('partially received purchase orders allow safe edits and preserve unsaved w
         await (
             await request.post(`${backend}/api/v1/purchase-orders`, {
                 headers,
-                data: { supplier_id: 1, currency: 'USD', items: [{ product_id: 1, quantity: 5, unit_cost: '0.75' }] },
+                data: {
+                    supplier_id: 1,
+                    vendor_number: 'API-101',
+                    currency: 'USD',
+                    items: [{ product_id: 1, quantity: 5, unit_cost: '0.75' }],
+                },
             })
         ).json()
     ).data
@@ -518,8 +1071,9 @@ test('partially received purchase orders allow safe edits and preserve unsaved w
     await page.goto(`/purchase-orders/${po.id}`)
     await page.getByRole('link', { name: 'Edit', exact: true }).click()
     await expect(page.getByRole('combobox', { name: 'Vendor *', exact: true })).toBeDisabled()
+    await expect(page.getByRole('combobox', { name: 'Location', exact: true })).toBeDisabled()
     await expect(page.locator('#product-0')).toBeDisabled()
-    await expect(page.locator('#price-0')).toBeDisabled()
+    await expect(page.locator('#price-0')).toBeEnabled()
     await expect(page.getByRole('button', { name: 'Remove line 1', exact: true })).toBeDisabled()
     await page.locator('#quantity-0').fill('7')
     await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
@@ -556,10 +1110,11 @@ test('enters purchase-order lines with Tab and Enter without submitting the form
     await page.locator('#quantity-0').fill('3')
     await page.locator('#quantity-0').press('Tab')
     await expect(page.locator('#price-0')).toBeFocused()
-    await page.locator('#price-0').fill('0.10')
-    await expect(page.getByLabel('Amount for line 1', { exact: true })).toHaveText('0.30')
+    await page.locator('#price-0').fill('.07')
+    await expect(page.getByLabel('Amount for line 1', { exact: true })).toHaveText('0.21')
     await page.locator('#price-0').press('Shift+Tab')
     await expect(page.locator('#quantity-0')).toBeFocused()
+    await expect(page.locator('#price-0')).toHaveValue('0.07')
     await page.locator('#quantity-0').press('Tab')
     await page.locator('#price-0').press('Enter')
     await expect(page.locator('#product-1')).toBeFocused()
@@ -574,12 +1129,12 @@ test('enters purchase-order lines with Tab and Enter without submitting the form
     await page.locator('#price-1').press('Enter')
     await expect(page.locator('#product-2')).toBeFocused()
     await page.locator('#product-2').press('Escape')
-    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await savePurchaseOrder(page)
     await expect(page).toHaveURL(/\/purchase-orders\/1$/)
     state = await (await request.get(`${backend}/__state`)).json()
     expect(state.records['purchase-orders'][0].items).toHaveLength(2)
     expect(state.records['purchase-orders'][0].items.map((l: any) => [l.quantity, l.unit_price])).toEqual([
-        [3, '0.10'],
+        [3, '0.07'],
         [2, '0.20'],
     ])
 })
@@ -693,6 +1248,7 @@ test('pastes Excel rows into a partially received PO without changing existing l
                 headers,
                 data: {
                     supplier_id: 1,
+                    vendor_number: 'PASTE-101',
                     currency: 'USD',
                     items: [{ product_id: 1, quantity: 5, unit_cost: '9.00', supplier_sku: 'HISTORIC-RED' }],
                 },
@@ -730,7 +1286,7 @@ test('pastes Excel rows into a partially received PO without changing existing l
     await page.locator('#product-3').press('Escape')
     state = await (await request.get(`${backend}/__state`)).json()
     expect(state.records['purchase-orders'][0]).toEqual(before)
-    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await savePurchaseOrder(page)
     await expect(page).toHaveURL(new RegExp(`/purchase-orders/${po.id}$`))
     state = await (await request.get(`${backend}/__state`)).json()
     const saved = state.records['purchase-orders'][0]
@@ -742,6 +1298,154 @@ test('pastes Excel rows into a partially received PO without changing existing l
         [3, '0.75'],
         [4, '1.25'],
     ])
+})
+
+test('pastes, appends, edits and receives a purchase order above the old 500-line limit', async ({ page, request }) => {
+    test.setTimeout(60000)
+    await login(page)
+    await page.goto('/purchase-orders/new')
+    await page.getByRole('combobox', { name: 'Vendor *', exact: true }).fill('Brick')
+    await page.getByRole('option', { name: 'Brick supply', exact: true }).click()
+    await page.getByRole('button', { name: 'Paste items', exact: true }).click()
+    let dialog = page.getByRole('dialog', { name: 'Paste items', exact: true })
+    await dialog.getByLabel('Items from Excel or CSV').fill(Array(501).fill('BRICK-RED,1,.1234567890').join('\n'))
+    await dialog.getByRole('button', { name: 'Validate items', exact: true }).click()
+    dialog = page.getByRole('dialog', { name: 'Review pasted items', exact: true })
+    await expect(dialog.locator('tbody tr')).toHaveCount(501)
+    await expect(dialog.getByRole('status')).toContainText('All 501 rows are ready')
+    await dialog.getByRole('button', { name: 'Append 501 items', exact: true }).click()
+    await expect(page.locator('.po-item-table tbody tr')).toHaveCount(502)
+    await expect(page.getByRole('button', { name: '+ Add line', exact: true })).toBeEnabled()
+    await choose(page, 'product-501')
+    await page.locator('#quantity-501').fill('2')
+    await page.locator('#price-501').fill('.0001')
+    await page.locator('#price-501').press('Enter')
+    await expect(page.locator('#product-502')).toBeFocused()
+    await savePurchaseOrder(page)
+    await expect(page.getByRole('heading', { name: /PURCHASE-ORDERS-/ })).toBeVisible()
+    let state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['purchase-orders'][0].items).toHaveLength(502)
+    await page.getByRole('link', { name: 'Edit', exact: true }).click()
+    await expect(page.locator('.po-item-table tbody tr')).toHaveCount(503)
+    await savePurchaseOrder(page)
+    await expect(page.getByRole('heading', { name: /PURCHASE-ORDERS-/ })).toBeVisible()
+    await page.getByRole('button', { name: 'Receive', exact: true }).click()
+    await expect(page.getByRole('dialog').locator('tbody tr')).toHaveCount(502)
+    await page.getByRole('button', { name: 'Save item receipt', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['purchase-orders'][0].status).toBe('received')
+    expect(state.records['item-receipts'][0].items).toHaveLength(502)
+    expect(state.records['item-receipts'][0].total_quantity).toBe(503)
+})
+
+test('resolves every product on large purchase orders in internal lookup batches', async ({ page, request }) => {
+    test.setTimeout(60000)
+    const headers = { Authorization: 'Bearer frontend-test-token' },
+        items = []
+    for (let index = 0; index < 501; index++) {
+        const product = (
+            await (
+                await request.post(`${backend}/api/v1/products`, {
+                    headers,
+                    data: { sku: `LARGE-${index}`, name: `Large item ${index}`, cost: '0.1235', is_active: true },
+                })
+            ).json()
+        ).data
+        items.push({ product_id: product.id, quantity: 1, unit_cost: '0.1235' })
+    }
+    const po = (
+        await (
+            await request.post(`${backend}/api/v1/purchase-orders`, {
+                headers,
+                data: { supplier_id: 1, vendor_number: 'LARGE-LOOKUP', warehouse_id: 1, items },
+            })
+        ).json()
+    ).data
+    await login(page)
+    await page.goto(`/purchase-orders/${po.id}/edit`)
+    await expect(page.locator('.po-item-table tbody tr')).toHaveCount(502)
+    await expect(page.getByRole('button', { name: 'Paste items', exact: true })).toBeEnabled()
+    await expect(page.locator('#product-500')).toHaveValue('LARGE-500')
+    const state = await (await request.get(`${backend}/__state`)).json()
+    const lookups = state.requests.filter(
+        (entry: any) => entry.path.endsWith('/purchase-orders/items') && entry.query.ids,
+    )
+    expect(lookups.some((entry: any) => entry.query.ids.split(',').length === 1)).toBe(true)
+    expect(lookups.every((entry: any) => entry.query.ids.split(',').length <= 500)).toBe(true)
+    expect(new Set(lookups.flatMap((entry: any) => entry.query.ids.split(','))).size).toBe(501)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('uses four-decimal money throughout forms while showing two decimals and preserving unchanged values', async ({
+    page,
+    request,
+}) => {
+    const seeded = await request.post(`${backend}/api/v1/products`, {
+        headers: { Authorization: 'Bearer frontend-test-token' },
+        data: {
+            sku: 'PRECISION-UI',
+            name: 'Precision item',
+            price: '1.2345678901',
+            cost: '.1234567890',
+            is_active: true,
+        },
+    })
+    const product = (await seeded.json()).data
+    await login(page)
+    await page.goto(`/products/${product.id}/edit`)
+    await expect(page.getByLabel('Selling price', { exact: true })).toHaveValue('1.23')
+    await expect(page.getByLabel('Cost', { exact: true })).toHaveValue('0.12')
+    await page.getByLabel('Cost', { exact: true }).focus()
+    await page.keyboard.press('Tab')
+    await page.getByRole('button', { name: 'Save product', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Precision item', exact: true })).toBeVisible()
+    let state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records.products.find((row: any) => row.id === product.id)).toMatchObject({
+        price: '1.2346',
+        cost: '0.1235',
+    })
+    await page.goto(`/products/${product.id}/edit`)
+    await page.getByLabel('Selling price', { exact: true }).fill('.5555555555')
+    await page.keyboard.press('Tab')
+    await expect(page.getByLabel('Selling price', { exact: true })).toHaveValue('0.56')
+    await page.getByRole('button', { name: 'Save product', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Precision item', exact: true })).toBeVisible()
+    state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records.products.find((row: any) => row.id === product.id)).toMatchObject({
+        price: '0.5556',
+        cost: '0.1235',
+    })
+    await page.goto('/purchase-orders/new')
+    await page.getByRole('combobox', { name: 'Vendor *', exact: true }).fill('Brick')
+    await page.getByRole('option', { name: 'Brick supply', exact: true }).click()
+    await page.getByRole('button', { name: 'Paste items', exact: true }).click()
+    let dialog = page.getByRole('dialog', { name: 'Paste items', exact: true })
+    await dialog
+        .getByLabel('Items from Excel or CSV')
+        .fill('Item,Quantity,Rate\nBRICK-RED,7,.1234567890\nBRICK-RED,1000,.0000500000')
+    await dialog.getByRole('button', { name: 'Validate items', exact: true }).click()
+    dialog = page.getByRole('dialog', { name: 'Review pasted items', exact: true })
+    await expect(dialog.locator('#paste-rate-0')).toHaveValue('0.12')
+    await expect(dialog.locator('#paste-rate-1')).toHaveValue('0.00')
+    await dialog.getByRole('button', { name: 'Append 2 items', exact: true }).click()
+    await expect(page.locator('#price-0')).toHaveValue('0.12')
+    await expect(page.locator('#price-1')).toHaveValue('0.00')
+    await expect(page.getByLabel('Amount for line 1', { exact: true })).toHaveText('0.86')
+    await expect(page.getByLabel('Amount for line 2', { exact: true })).toHaveText('0.10')
+    await savePurchaseOrder(page)
+    await expect(page.getByRole('heading', { name: /PURCHASE-ORDERS-/ })).toBeVisible()
+    state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['purchase-orders'][0].items.map((line: any) => line.unit_price)).toEqual(['0.1235', '0.0001'])
+    await page.getByRole('link', { name: 'Edit', exact: true }).click()
+    await page.locator('#price-0').focus()
+    await page.keyboard.press('Tab')
+    await page.locator('#price-1').focus()
+    await page.keyboard.press('Tab')
+    await savePurchaseOrder(page)
+    await expect(page.getByRole('heading', { name: /PURCHASE-ORDERS-/ })).toBeVisible()
+    state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['purchase-orders'][0].items.map((line: any) => line.unit_price)).toEqual(['0.1235', '0.0001'])
 })
 
 test('reviews CSV errors, corrects rows in the popup and can cancel without changing the PO', async ({
@@ -777,7 +1481,7 @@ test('reviews CSV errors, corrects rows in the popup and can cancel without chan
     await page.screenshot({ path: '/tmp/brickventory-po-paste-review.png', fullPage: true })
     await dialog.getByRole('button', { name: 'Back to paste', exact: true }).click()
     dialog = page.getByRole('dialog', { name: 'Paste items', exact: true })
-    await expect(dialog.getByLabel('Items from Excel or CSV')).toContainText('BRICK-RED\t3\t0.55')
+    await expect(dialog.getByLabel('Items from Excel or CSV')).toHaveValue(/BRICK-RED\t3\t0\.55/)
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Paste items', exact: true })).toBeFocused()
@@ -821,4 +1525,83 @@ test('requires an explicit choice for ambiguous pasted vendor SKUs', async ({ pa
     await expect(page.locator('#product-0')).toHaveValue('SECOND-ITEM')
     await expect(page.locator('#quantity-0')).toHaveValue('2')
     await expect(page.locator('#price-0')).toHaveValue('0.65')
+})
+
+test('requires Vendor # and permits the same reference only for different vendors', async ({ page, request }) => {
+    const headers = { Authorization: 'Bearer frontend-test-token' }
+    await request.post(`${backend}/api/v1/purchase-orders`, {
+        headers,
+        data: { supplier_id: 1, vendor_number: '501', items: [{ product_id: 1, quantity: 1 }] },
+    })
+    const other = (
+        await (await request.post(`${backend}/api/v1/vendors`, { headers, data: { name: 'Vendor B' } })).json()
+    ).data
+    await login(page)
+    await page.goto('/purchase-orders/new')
+    await selectLocation(page)
+    await page.getByRole('combobox', { name: 'Vendor *', exact: true }).fill('Brick')
+    await page.getByRole('option', { name: 'Brick supply', exact: true }).click()
+    await choose(page, 'product-0')
+    const number = page.getByLabel('Vendor # *', { exact: true })
+    await expect(number).toHaveAttribute('required', '')
+    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await expect(number).toBeFocused()
+    await number.fill('501')
+    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('Vendor # already exists for this vendor')
+    await expect(page.locator('#product-0')).toHaveValue('BRICK-RED')
+    await page.getByRole('combobox', { name: 'Vendor *', exact: true }).fill('Vendor B')
+    await page.getByRole('option', { name: 'Vendor B', exact: true }).click()
+    await page.getByRole('button', { name: 'Save purchase order', exact: true }).click()
+    await expect(page).toHaveURL(/\/purchase-orders\/2$/)
+    await expect(page.getByText('Vendor #', { exact: true }).locator('..')).toContainText('501')
+    const state = await (await request.get(`${backend}/__state`)).json()
+    expect(state.records['purchase-orders'].map((row: any) => [row.supplier_id, row.vendor_number])).toEqual([
+        [1, '501'],
+        [other.id, '501'],
+    ])
+})
+
+test('location management shows active status without legacy contact fields', async ({ page, request }) => {
+    const legacy = (
+        await (
+            await request.post(`${backend}/api/v1/warehouses`, {
+                headers: { Authorization: 'Bearer frontend-test-token' },
+                data: {
+                    name: 'Legacy warehouse',
+                    address: 'Old address',
+                    phone: '555-0123',
+                    email: 'legacy@example.com',
+                    notes: 'Old warehouse notes',
+                },
+            })
+        ).json()
+    ).data
+    await login(page)
+    await page.goto('/locations')
+    await expect(page.getByRole('heading', { name: /^Locations \d+$/ })).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Bins', exact: true })).toHaveCount(0)
+    await page.goto(`/warehouses/${legacy.id}`)
+    for (const value of ['Old address', '555-0123', 'legacy@example.com', 'Old warehouse notes'])
+        await expect(page.getByText(value, { exact: true })).toHaveCount(0)
+    await page.goto('/locations/new')
+    for (const name of ['address', 'city', 'state', 'zip code', 'country', 'phone', 'email', 'Notes'])
+        await expect(page.getByLabel(name, { exact: true })).toHaveCount(0)
+    await page.getByLabel('Name *', { exact: true }).fill('Storage site')
+    await page.getByRole('button', { name: 'Save location', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Storage site', exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Edit', exact: true }).click()
+    await expect(page.getByLabel('email', { exact: true })).toHaveCount(0)
+    await page.getByLabel('Name *', { exact: true }).fill('Renamed site')
+    await page.getByRole('button', { name: 'Save location', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Renamed site', exact: true })).toBeVisible()
+    const state = await (await request.get(`${backend}/__state`)).json()
+    expect(
+        state.requests.find(
+            (r: any) => r.method === 'POST' && r.path === '/api/v1/stock-locations' && r.body.name === 'Storage site',
+        ).body,
+    ).toEqual({
+        name: 'Storage site',
+        is_active: true,
+    })
 })

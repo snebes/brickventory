@@ -31,9 +31,9 @@ async function save(row: any) {
 </script>
 <template>
     <section class="panel detail-section">
-        <h2>Warehouse stock levels</h2>
+        <h2>Location stock levels</h2>
         <p>
-            Blank thresholds inherit product defaults. Clear all fields to remove the warehouse override. Capacity is a
+            Blank thresholds inherit product defaults. Clear all fields to remove the location override. Capacity is a
             warning, not a receiving limit.
         </p>
         <p v-if="loadError" class="error" role="alert">
@@ -42,8 +42,10 @@ async function save(row: any) {
         <div v-for="row in data" :key="row.warehouse_id" class="line-card">
             <h3>{{ row.warehouse }} {{ row.is_default ? '(default)' : '' }}</h3>
             <p>
-                {{ row.stock }} on hand · {{ row.reserved_quantity }} reserved · {{ row.available_quantity }} available
-                <strong v-if="row.low_stock">· Low stock</strong
+                {{ row.quantityOnHand ?? row.stock }} on hand · {{ row.quantityOnOrder ?? 0 }} on order ·
+                {{ row.quantityCommitted ?? 0 }} committed ·
+                {{ row.quantityAvailable ?? row.available_quantity }} available ·
+                {{ row.quantityBackOrdered ?? 0 }} backordered <strong v-if="row.low_stock">· Low stock</strong
                 ><strong v-if="row.over_capacity">· Over capacity</strong>
             </p>
             <form @submit.prevent="save(row)">
@@ -56,7 +58,7 @@ async function save(row: any) {
                 <button :disabled="busy">Save {{ row.warehouse }} levels</button>
             </form>
         </div>
-        <p v-if="!data?.length">Create a warehouse to configure stock thresholds.</p>
+        <p v-if="!data?.length">Create a location to configure stock thresholds.</p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
     </section>
 </template>

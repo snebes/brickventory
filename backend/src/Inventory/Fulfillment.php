@@ -6,8 +6,6 @@ declare(strict_types=1);
 
 namespace App\Inventory;
 
-use App\Entity\Inventory\Document;
-use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use Dompdf\Dompdf;
@@ -19,25 +17,16 @@ final class Fulfillment
 {
     use TransactionalInventory;
 
-    public function __construct(private EntityManagerInterface $em, private ManagerRegistry $registry, private InventoryService $inventory)
+    public function __construct(private EntityManagerInterface $em, private ManagerRegistry $registry, private InventoryService $inventory, private ItemFulfillments $itemFulfillments, private \App\Doctrine\SalesOrderStorage $salesStorage)
     {
     }
 
     public function shipments(?int $orderId = null, string $search = '', int $page = 1, int $limit = 25): array
     {
-        $rows = [];
-        $orders = null === $orderId ? $this->em->getRepository(Document::class)->findBy(['kind' => 'orders'], ['id' => 'DESC']) : [$this->inventory->get('orders', $orderId)];
-        foreach ($orders as $order) {
-            foreach ($order->details['shipments'] ?? [] as $index => $shipment) {
-                $row = $shipment + ['id' => $order->id.'-'.($index + 1), 'order_id' => $order->id, 'order_number' => $order->number, 'customer' => $order->customer?->name ?? $order->details['customer_name'] ?? ''];
-                if ('' !== $search && !str_contains(strtolower($row['order_number'].' '.$row['customer'].' '.$row['tracking_number'].' '.$row['carrier']), strtolower($search))) {
-                    continue;
-                }
-                $rows[] = ProductIdentity::flatten($row);
-            }
-        }
+        $result = $this->itemFulfillments->listing(new \App\Dto\Inventory\FulfillmentQuery($page, $limit, $search, '', $orderId));
+        $result['data'] = array_map(static fn ($r) => array_replace($r, ['id' => $r['order_id'].'-'.$r['fulfillment_key'], 'fulfillment_id' => $r['id']]), $result['data']);
 
-        return ['data' => array_slice($rows, ($page - 1) * $limit, $limit), 'meta' => ['total' => count($rows), 'current_page' => $page, 'per_page' => $limit]];
+        return $result;
     }
 
     public function tracking(int $orderId, int $shipmentId, array $data): array
@@ -46,16 +35,11 @@ final class Fulfillment
             throw new UnprocessableEntityHttpException('Only carrier and tracking number can be edited.');
         }
 
-        return $this->transaction(function () use ($orderId, $shipmentId, $data) {
-            $d = $this->inventory->get('orders', $orderId);
-            $this->em->refresh($d, LockMode::PESSIMISTIC_WRITE);
-            if (!isset($d->details['shipments'][$shipmentId - 1])) {
-                throw new NotFoundHttpException('Shipment not found.');
-            }
-            $d->details['shipments'][$shipmentId - 1] = array_replace($d->details['shipments'][$shipmentId - 1], $data);
+        $this->em = $this->registry->getManager();
+        $order = $this->inventory->get('orders', $orderId);
+        $record = $this->em->getRepository(\App\Entity\Inventory\ItemFulfillment::class)->findOneBy(['salesOrder' => $this->salesStorage->header($order, $this->em), 'fulfillmentKey' => $shipmentId]) ?? throw new NotFoundHttpException('Shipment not found.');
 
-            return ProductIdentity::flatten($d->details['shipments'][$shipmentId - 1]);
-        });
+        return $this->itemFulfillments->view($this->itemFulfillments->update($record->id, $data + ['edit_token' => ItemFulfillments::token($record), 'request_id' => \Symfony\Component\Uid\Uuid::v4()->toRfc4122()]));
     }
 
     public function html(int $orderId, ?int $shipmentId = null): string

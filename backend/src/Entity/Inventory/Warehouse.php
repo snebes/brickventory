@@ -20,6 +20,9 @@ class Warehouse
     #[ORM\Column(length: 255)]
     public string $name = '';
 
+    #[ORM\Column(options: ['default' => true])]
+    public bool $isActive = true;
+
     #[ORM\Column(type: 'json')]
     public array $details = [];
 

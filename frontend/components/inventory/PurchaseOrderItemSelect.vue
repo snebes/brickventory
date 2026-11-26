@@ -3,6 +3,7 @@ import type { PurchaseOrderItem, PurchaseOrderItemResult } from '~/shared/purcha
 import { errorMessage } from '~/utils/inventory'
 const props = defineProps<{
     id: string
+    lookupPath?: string
     modelValue: number | ''
     sku?: string
     supplierId?: number | string
@@ -11,6 +12,7 @@ const props = defineProps<{
     disabled?: boolean
     describedby?: string
     popupTarget?: HTMLElement
+    invalid?: boolean
 }>()
 const emit = defineEmits<{ select: [PurchaseOrderItem]; query: [string] }>()
 const api = useInventoryApi()
@@ -50,7 +52,7 @@ async function load(search = query.value) {
     loading.value = true
     error.value = ''
     try {
-        const result = await api.request<PurchaseOrderItemResult>('purchase-orders/items', {
+        const result = await api.request<PurchaseOrderItemResult>(props.lookupPath || 'purchase-orders/items', {
             query: {
                 search,
                 supplier_id: props.supplierId || undefined,
@@ -190,6 +192,7 @@ onBeforeUnmount(() => {
             :aria-expanded="open"
             :aria-activedescendant="open && active >= 0 ? `${listId}-${active}` : undefined"
             :aria-describedby="describedby"
+            :aria-invalid="invalid || undefined"
             :required="required"
             :disabled="disabled"
             autocomplete="off"

@@ -15,7 +15,7 @@ export function useInventoryApi() {
             request<PageResult>(resourcePath(resource), { query }),
         get: (resource: string, id: number | string) => request(`${resourcePath(resource)}/${id}`),
         create: (resource: string, body: Record<string, any>) =>
-            request(resourcePath(resource), { method: 'POST', body }),
+            request(['orders', 'purchase-orders'].includes(resource) ? `location-${resource}` : resourcePath(resource), { method: 'POST', body }),
         update: (resource: string, id: number, body: Record<string, any>) =>
             request(`${resourcePath(resource)}/${id}`, { method: 'PATCH', body }),
         action: (resource: string, id: number, action: string, body: Record<string, any> = {}) =>

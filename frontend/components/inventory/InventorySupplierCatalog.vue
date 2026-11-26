@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import InventoryMoneyInput from './InventoryMoneyInput.vue'
+import { displayDecimal } from '~/shared/decimal'
 import type { SupplierLink } from '~/shared/replenishment'
 import { errorMessage } from '~/utils/inventory'
 import InventorySelect from './InventorySelect.vue'
@@ -121,12 +123,11 @@ async function remove(id: number) {
                 <label for="catalog-sku"
                     >Supplier SKU<input id="catalog-sku" v-model="form.supplier_sku" maxlength="255" /></label
                 ><label for="catalog-cost"
-                    >Unit cost *<input
+                    >Unit cost *<InventoryMoneyInput
                         id="catalog-cost"
                         v-model="form.cost_price"
                         required
-                        inputmode="decimal"
-                        pattern="\d+(\.\d{1,2})?" /></label
+                        inputmode="decimal" /></label
                 ><label for="catalog-currency"
                     >Currency<input
                         id="catalog-currency"
@@ -183,7 +184,7 @@ async function remove(id: number) {
                                 }}</NuxtLink><small v-if="!row.supplier_active" class="error">Supplier inactive</small>
                         </td>
                         <td>{{ row.supplier_sku || '—' }}</td>
-                        <td>{{ row.cost_price }} {{ row.currency }}</td>
+                        <td>{{ displayDecimal(row.cost_price) }} {{ row.currency }}</td>
                         <td>{{ row.minimum_order_quantity }}</td>
                         <td>{{ row.lead_time_days }} days</td>
                         <td>{{ row.is_primary ? 'Primary' : '—' }}</td>

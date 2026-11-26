@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { Field } from '~/shared/inventory'
+import InventoryMoneyInput from './InventoryMoneyInput.vue'
 import InventorySelect from './InventorySelect.vue'
+import InventoryCustomerSelect from './InventoryCustomerSelect.vue'
 defineProps<{ fields: Field[]; modelValue: Record<string, any>; disabled?: boolean; locked?: string[] }>()
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>] }>()
 function update(values: Record<string, any>, key: string, value: any) {
@@ -14,7 +16,7 @@ function update(values: Record<string, any>, key: string, value: any) {
             :key="field.key"
             class="field"
             :class="{
-                wide: ['textarea', 'json', 'serials'].includes(field.type || ''),
+                wide: ['textarea', 'json'].includes(field.type || ''),
                 checkbox: field.type === 'checkbox',
             }"
         >
@@ -26,10 +28,15 @@ function update(values: Record<string, any>, key: string, value: any) {
                 :required="field.required"
                 :disabled="disabled || locked?.includes(field.key)"
                 @update:model-value="update(modelValue, field.key, $event)"
+            /><InventoryCustomerSelect
+                v-else-if="field.resource === 'customers' && field.type === 'combobox'"
+                :id="`field-${field.key}`" :model-value="modelValue[field.key]" :required="field.required"
+                :disabled="disabled || locked?.includes(field.key)" @update:model-value="update(modelValue, field.key, $event)"
             /><InventorySelect
                 v-else-if="field.resource"
                 :id="`field-${field.key}`"
                 :resource="field.resource"
+                :filters="field.selectable ? { selectable: true } : undefined"
                 :model-value="modelValue[field.key]"
                 :required="field.required"
                 :disabled="disabled || locked?.includes(field.key)"
@@ -44,7 +51,7 @@ function update(values: Record<string, any>, key: string, value: any) {
                 <option value="">Select…</option>
                 <option v-for="option in field.options" :key="option" :value="option">{{ option }}</option></select
             ><textarea
-                v-else-if="['textarea', 'json', 'serials'].includes(field.type || '')"
+                v-else-if="['textarea', 'json'].includes(field.type || '')"
                 :id="`field-${field.key}`"
                 :value="modelValue[field.key]"
                 :required="field.required"
@@ -58,6 +65,13 @@ function update(values: Record<string, any>, key: string, value: any) {
                 :checked="modelValue[field.key]"
                 :disabled="disabled || locked?.includes(field.key)"
                 @change="update(modelValue, field.key, ($event.target as HTMLInputElement).checked)"
+            /><InventoryMoneyInput
+                v-else-if="field.type === 'money'"
+                :id="`field-${field.key}`"
+                :model-value="modelValue[field.key]"
+                :required="field.required"
+                :disabled="disabled || locked?.includes(field.key)"
+                @update:model-value="update(modelValue, field.key, $event)"
             /><input
                 v-else
                 :id="`field-${field.key}`"
@@ -73,7 +87,7 @@ function update(values: Record<string, any>, key: string, value: any) {
                 :value="modelValue[field.key]"
                 :required="field.required"
                 :disabled="disabled || locked?.includes(field.key)"
-                :maxlength="10000"
+                :maxlength="field.maxLength || 10000"
                 @input="update(modelValue, field.key, ($event.target as HTMLInputElement).value)"
             />
         </div>

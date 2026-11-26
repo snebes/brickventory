@@ -1,6 +1,3 @@
 <script setup lang="ts">
-import InventoryDetail from '~/components/inventory/InventoryDetail.vue'
-const route = useRoute()
-if (!/^\d+$/.test(String(route.params.id))) throw createError({ statusCode: 404, statusMessage: 'Record not found.' })
+await navigateTo(`/locations/${useRoute().params.id}`, { redirectCode: 301 })
 </script>
-<template><InventoryDetail :key="String(route.params.id)" resource="warehouses" :id="String(route.params.id)" /></template>

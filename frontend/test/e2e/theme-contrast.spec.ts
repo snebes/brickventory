@@ -6,7 +6,8 @@ test('rendered light theme keeps readable text, controls, focus rings and chart 
 }) => {
     await request.get('http://127.0.0.1:4318/__reset')
     await page.goto('/login')
-    await page.getByLabel('Workspace access token').fill('frontend-test-token')
+    await page.getByLabel('Email', { exact: true }).fill('admin@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('Browser test passphrase')
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible()
     async function check(selector: string, property = 'color', minimum = 4.5) {

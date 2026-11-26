@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InventoryMoneyInput from './InventoryMoneyInput.vue'
 import type { InventoryLine } from '~/shared/inventory'
 import InventorySelect from './InventorySelect.vue'
 const props = defineProps<{ modelValue: InventoryLine[]; resource: string; disabled?: boolean }>()
@@ -33,7 +34,6 @@ function add() {
             tax: '0.00',
             discount_type: 'fixed',
             discount_value: '0.00',
-            serialText: '',
         },
     ])
 }
@@ -51,7 +51,13 @@ function add() {
                     }}
                 </p>
             </div>
-            <button type="button" :disabled="disabled || modelValue.length >= 500" @click="add">+ Add line</button>
+            <button
+                type="button"
+                :disabled="disabled || (resource !== 'purchase-orders' && modelValue.length >= 500)"
+                @click="add"
+            >
+                + Add line
+            </button>
         </header>
         <p v-if="!modelValue.length" class="empty-state">No items yet. Add a line to get started.</p>
         <fieldset v-for="(line, index) in modelValue" :key="index" class="line-card" :disabled="disabled">
@@ -83,23 +89,22 @@ function add() {
                 <div v-if="priced" class="field">
                     <label :for="`price-${index}`"
                         >{{ resource === 'purchase-orders' ? 'Unit cost' : 'Unit price' }} *</label
-                    ><input
+                    ><InventoryMoneyInput
                         :id="`price-${index}`"
-                        :value="line.unit_price"
+                        :model-value="line.unit_price"
                         inputmode="decimal"
-                        pattern="\d+(\.\d{1,2})?"
                         required
-                        @input="change(index, 'unit_price', ($event.target as HTMLInputElement).value)"
+                        @update:model-value="change(index, 'unit_price', $event)"
                     />
                 </div>
                 <template v-if="resource === 'orders'"
                     ><div class="field">
                         <label :for="`tax-${index}`">Line tax</label
-                        ><input
+                        ><InventoryMoneyInput
                             :id="`tax-${index}`"
-                            :value="line.tax"
+                            :model-value="line.tax"
                             inputmode="decimal"
-                            @input="change(index, 'tax', ($event.target as HTMLInputElement).value)"
+                            @update:model-value="change(index, 'tax', $event)"
                         />
                     </div>
                     <div class="field">
@@ -115,11 +120,11 @@ function add() {
                     </div>
                     <div class="field">
                         <label :for="`discount-${index}`">Discount value</label
-                        ><input
+                        ><InventoryMoneyInput
                             :id="`discount-${index}`"
-                            :value="line.discount_value"
+                            :model-value="line.discount_value"
                             inputmode="decimal"
-                            @input="change(index, 'discount_value', ($event.target as HTMLInputElement).value)"
+                            @update:model-value="change(index, 'discount_value', $event)"
                         /></div
                 ></template>
                 <div v-if="resource === 'purchase-orders'" class="field">
@@ -131,38 +136,6 @@ function add() {
                     />
                 </div>
             </div>
-            <details>
-                <summary>Batch, serial and expiry tracking</summary>
-                <div class="form-grid">
-                    <div class="field">
-                        <label :for="`batch-${index}`">Batch</label
-                        ><input
-                            :id="`batch-${index}`"
-                            :value="line.batch"
-                            maxlength="100"
-                            @input="change(index, 'batch', ($event.target as HTMLInputElement).value)"
-                        />
-                    </div>
-                    <div class="field">
-                        <label :for="`expiry-${index}`">Expiry date</label
-                        ><input
-                            :id="`expiry-${index}`"
-                            :value="line.expires_at"
-                            type="date"
-                            @input="change(index, 'expires_at', ($event.target as HTMLInputElement).value)"
-                        />
-                    </div>
-                    <div class="field wide">
-                        <label :for="`serials-${index}`">Serials (one per line)</label
-                        ><textarea
-                            :id="`serials-${index}`"
-                            :value="line.serialText"
-                            rows="2"
-                            @input="change(index, 'serialText', ($event.target as HTMLTextAreaElement).value)"
-                        />
-                    </div>
-                </div>
-            </details>
             <button
                 type="button"
                 class="danger subtle"

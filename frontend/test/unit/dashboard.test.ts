@@ -27,6 +27,9 @@ describe('dashboard contracts', () => {
     })
     it('permits only the read dashboard path through the existing resource proxy', () => {
         expect(inventoryProxyPath('dashboard')).toBe('dashboard')
+        expect(inventoryProxyPath('dashboard/backorders')).toBe('dashboard/backorders')
+        expect(inventoryProxyPath('dashboard/backorders/export')).toBe('dashboard/backorders/export')
+        expect(inventoryProxyPath('dashboard/backorders/delete')).toBeNull()
         expect(inventoryProxyPath('variants')).toBeNull()
         expect(inventoryProxyPath('products/1/variants')).toBeNull()
         expect(inventoryProxyPath('dashboard/../products')).toBeNull()

@@ -1,5 +1,7 @@
 # Inventoros Symfony API port
 
+Sales orders and fulfillments now use normalized relational storage and a non-posting order-entry workflow. See [Sales order storage and warehouse inventory](SALES-ORDER-STORAGE.md) for the current schema, statuses, five warehouse quantity buckets, migration and API. The earlier shipment/allocation description below documents the legacy behavior retained for migration compatibility.
+
 Source: https://github.com/Inventoros/Inventoros at commit
 `acd8b1fc51f3c92de73e048836fc571a0d5691be`. This is a Symfony/Doctrine
 reimplementation of the scoped REST workflows. Upstream attribution and the
@@ -36,7 +38,7 @@ Do not embed the shared token in a public frontend.
 All paths start with `/api/v1`. JSON bodies are direct objects. Records are wrapped
 in `data`; lists include `meta.current_page`, `meta.per_page`, and `meta.total`.
 Pagination uses `page` and `per_page` (1–100). Money uses decimal strings, exact
-decimal arithmetic, and two decimal places. Percent discounts round half up.
+decimal arithmetic, four-decimal storage and calculations, and two-decimal display. Rounding uses half up.
 Unsupported document, action, receipt, and line fields return 422.
 
 All lists support `date_from`/`date_to` (inclusive creation dates), `sort_by`
@@ -55,17 +57,17 @@ accept `parent_id`. Location lists accept `warehouse_id`. Stock lists accept
 | --- | --- |
 | `products` | CRUD, SKU/barcode uniqueness, prices/costs, minimum stock, category, unit, metadata, activation |
 | `categories` | CRUD with parent categories and cycle prevention |
-| `warehouses` | CRUD with address/contact metadata |
+| `warehouses` | Name-only CRUD; existing address/contact data retained privately |
 | `locations` | CRUD with warehouse, parent location, aisle/shelf/bin metadata and cycle prevention |
 | `customers` | CRUD, unique optional code, full billing/shipping address fields, company/contact, credit limit, payment terms, currency, metadata |
 | `suppliers` | CRUD, unique optional code, full address/contact fields, website, rating, payment terms, currency, metadata |
 | `orders` | CRUD with atomic open-order line edits, customer snapshots/metadata, taxes, shipping, line/order discounts, payment/refund and shipment history |
-| `purchase-orders` | CRUD, safe open-PO edits, stable line IDs, receipt history, supplier SKU, partial receipts, close/reopen |
+| `purchase-orders` | Required vendor-scoped Vendor #, CRUD, safe open-PO edits, stable line IDs, receipt history, supplier SKU, partial receipts, close/reopen |
 | `stock-transfers` | CRUD for drafts, source reservations, shipping metadata, in-transit stock, completion/cancellation |
 | `stock-adjustments` | Create signed adjustments (`manual`, `count`, `damage`, `return`); read manual adjustment history |
 | `stock-audits` | Create count snapshots, complete reconciliation, cancel |
 | `order-returns` | Create return requests, approve, receive, cancel |
-| `stock-movements`, `stock-balances`, `trace-balances` | Read-only stock ledgers and batch/serial balances |
+| `stock-movements`, `stock-balances` | Read-only stock ledgers and balances |
 
 Unused masters can be deleted; references and stock history protect records from
 deletion. Deactivate masters with `is_active` when history exists. Each product has its own SKU, stock and purchasing settings. Product variations are no longer supported.
@@ -78,7 +80,7 @@ Actions use `POST /{resource}/{id}/{action}`:
   `return`, `submit`, `approve`, `reject`. Creation allocates/deducts stock;
   cancellation restores it once. Open-order line edits restore the old allocation
   and apply the new one atomically. Any shipped units prevent cancellation.
-  `ship` accepts optional `items: [{id, quantity, serials?}]`; omitting items ships
+  `ship` accepts optional `items: [{id, quantity}]`; omitting items ships
   all remaining units. Partial shipment keeps the order processing. Shipment
   metadata includes `tracking_number`, `carrier`, and `shipping_method`.
   Reversion resets shipment quantities for a fully shipped order without returns;
@@ -89,14 +91,13 @@ Actions use `POST /{resource}/{id}/{action}`:
   deliveries and reject duplicate lines/over-receipt. Cancelling a partial purchase
   order closes the outstanding quantity and preserves received stock/history.
 - Transfers: `prepare`, `ship`, `complete`, `cancel`, `submit`, `approve`, `reject`.
-  Preparation reserves units, including specific batches/serials, against other
+  Preparation reserves units against other
   sales/transfers. Shipping removes source stock and releases the reservation.
   Completion adds destination stock. Shipping can prepare a draft automatically;
   completing a draft/prepared transfer performs both movements atomically.
   Cancellation is allowed before shipping and releases reservations.
-- Counts: `complete`, `cancel`. Counts support ordinary, batch, and serialized
-  stock. Reconciliation writes only differences. An intervening movement, including
-  a net-zero serial swap, rejects a stale count. Create a replacement count.
+- Counts: `complete`, `cancel`. Counts reconcile whole-product quantities. An intervening movement
+  invalidates the snapshot and requires a replacement count.
 - Return requests: `approve`, `receive`, `cancel`. Request creation checks shipped
   quantities and outstanding requests. Approval does not change stock; receipt
   returns units to the selected location. A received request cannot be received again.
@@ -144,7 +145,7 @@ POST /api/v1/orders/1/pay
 {"amount":"4.00","reference":"PAY-001","method":"bank_transfer"}
 ```
 
-Direct returns use `items: [{id, quantity, receiving_location_id, serials?, batch?}]`
+Direct returns use `items: [{id, quantity, receiving_location_id}]`
 on `POST /orders/{id}/return`. A return request uses the same line fields:
 
 ```json
@@ -153,21 +154,11 @@ POST /api/v1/order-returns
 ```
 
 A stock count uses `POST /stock-audits` with `location_id`, optional `notes`, and
-`items: [{product_id, quantity, batch?, serials?, expires_at?}]`.
-Quantities are absolute physical counts, including zero. Batch counts reconcile
-the named batch; serial counts reconcile the supplied set of units in that batch.
+`items: [{product_id, quantity}]`. Quantities are absolute physical counts, including zero.
 
-## Traceability
+## Historical stock tracking
 
-Set product `tracking` to `none` (default), `batch`, or `serial` before creating
-stock history. Tracking
-cannot change after affected stock movements. Tracked adjustments, order/transfer
-lines, and receipt lines accept `batch`, `serials`, and `expires_at` (`YYYY-MM-DD`).
-Batch mode requires a batch identifier; serial mode requires one unique serial per
-unit. Serials already in stock cannot be received twice. Expired stock cannot be
-sold/transferred, but can be removed through adjustments/counts. Expiry metadata
-is retained across transfers and returns. Split units with different expiry dates
-into separate lines. Returns accept only serials actually shipped on that order.
+Current inventory operations use product quantities by location. Batch identifiers, stock serials, and batch expiry are retired from transaction inputs. Existing records retain their historical identifiers and any existing reserved or damaged stock holds. Carrier tracking numbers are handled separately in shipment records.
 
 ## Additional endpoints
 
@@ -252,6 +243,46 @@ open purchase quantities and transfer reservations. See the replenishment contra
 below. Recent activity comes from the immutable stock ledger rather than inventing
 user activity records. User-role/plugin/scheduler dashboards remain outside the
 shared-token inventory workspace. Widget display choices are per browser.
+
+### Dashboard catalog memory
+
+The dashboard processes products and stock positions in keyset batches of 500 and
+keeps only five rows per product widget while accumulating full-catalog counts and
+exact decimal totals. Balance, supplier and outbound-movement queries are scoped
+to the current batch. It no longer builds multiple copies of the complete catalog
+or all replenishment rows. Open PO/transfer positions are accumulated once; document
+financial totals are read in batches of 100 with stable date/ID ordering. Selected
+replenishment draft creation also calculates suggestions only for selected products.
+
+Regression tests cross catalog/document batch boundaries and verify global rankings,
+inactive products, incoming stock, valuation and financial totals. The read-only
+`tests/Inventory/check-dashboard-memory.php` integration check uses
+`INVENTORY_MYSQL_TEST_URL` for an existing large dedicated test database. For example,
+`php -d memory_limit=128M tests/Inventory/check-dashboard-memory.php 200000`
+requires at least 200,000 products and checks the authenticated HTTP response,
+complete totals, widget limits and peak memory. No schema change is required.
+
+### Dashboard backordered inventory
+
+The Backordered Inventory widget replaces the former Replenishment/low-stock ticket
+section. A backorder is any product with `available_quantity < 0`, calculated as
+global on-hand stock less prepared-transfer reservations and serial holds, matching
+existing availability calculations. It includes inactive products with outstanding
+shortfalls. Incoming POs, minimum-stock thresholds and reorder targets do not reduce
+the quantity needed; `quantity_needed` is the positive amount needed to reach zero.
+
+`GET /dashboard` includes `backorderedInventory` with the first 20 items and metadata
+`total`, `current_page`, `per_page`, and `total_quantity_needed`. It reuses the same
+500-product batch pass as other widgets. `GET /dashboard/backorders` supports validated
+`page` and `per_page` (1–100) and keeps only the requested page in memory. Rows are
+ordered by product ID and contain ID, SKU, name, available quantity and quantity needed.
+
+`GET /dashboard/backorders/export` streams **all** backordered items as
+`backordered-inventory.csv`, with SKU, Name, Available quantity and Quantity needed
+columns. User-controlled labels are escaped against spreadsheet formulas; numeric
+negative quantities remain numeric. Both endpoints retain shared-token authentication
+and no-store cache headers. CSV generation and pagination retain batch-based reads.
+No schema migration is required.
 
 ## Supplier catalogs and replenishment
 
@@ -347,19 +378,11 @@ The continuation adds these authenticated APIs and matching Nuxt controls:
   warehouse view is scoped to that warehouse, and its low-stock filter uses local
   thresholds and available quantities. Dashboard and financial lists stay global.
 - `POST /stock-audits/{id}/items/{lineId}/count` records `quantity`, optional
-  `serials` and `notes`, retaining the original stock snapshot. `GET .../counts`
+  `notes`, retaining the original stock snapshot. `GET .../counts`
   returns revision history; `POST .../review` reviews the current revision. A new
   count invalidates its review. Counts entered through this workflow require all
   lines reviewed before completion. Existing snapshot/concurrent-stock guards
   still apply. Legacy drafts without count revisions retain their old behavior.
-- `GET`/`POST /cycle-counts`, `PATCH`/`DELETE /cycle-counts/{id}` manage schedules
-  with `name`, `frequency` (`daily|weekly|monthly`), `scope_type`
-  (`all|location|warehouse|category`), `scope_id`, `products_per_run` (1–500),
-  `is_active`, and optional `next_run_at`. `POST .../{id}/run` runs an active
-  schedule immediately without moving its regular due time. Known stock positions
-  are selected least-recently-counted first, grouped into location-specific drafts.
-  Batches retain their identities. Previous open drafts prevent work
-  piling up. Every generated line must be counted and reviewed before stock moves.
 - `GET /shipments` searches/paginates manual and partial order shipments.
   `PATCH /orders/{id}/shipments/{index}` edits carrier/tracking only. Indexes are
   one-based within their order. Create shipments through the existing order `ship`
@@ -377,29 +400,8 @@ The continuation adds these authenticated APIs and matching Nuxt controls:
   requiring a destructive backfill. Serial identity remains product-scoped, matching
   this port's existing trace model.
 
-Schedule the existing Symfony console entry point hourly in deployment:
-
-```cron
-0 * * * * cd /path/to/backend && php bin/console inventory:run-cycle-counts --env=prod
-```
-
-No host cron configuration is installed by the port. Run the command manually for
-local use. Shared-token access means count review is an explicit workflow step,
-not approval by a distinct named employee; user/warehouse permission systems remain
-outside this port.
-
-`Version20261118010000` adds only the serial registry and cycle-count schedule
- tables. Warehouse thresholds and count revision histories follow the existing
-`details` JSON convention. Down removes these two tables, losing schedule/serial
-notes and manual availability metadata; stock movements and generated count
- documents remain. Back up those tables before a rollback. Migration up/down/up
-was verified on isolated MariaDB with legacy records preserved and no schema diff.
-
-`tests/Inventory/check-operations-concurrency.php` runs opt-in MariaDB races using
-`INVENTORY_MYSQL_TEST_URL` (Symfony appends `_test`). It verifies serial reservation
-versus sale and simultaneous due schedule runs. Database conflicts retry with a
-fresh Doctrine unit of work, while the original stock/product/schedule row locks
-preserve invariants.
+Existing cycle-count drafts can still be completed through stock counts, with their
+original review requirements. Historical schedule data remains in its original table.
 
 ## Background product imports with Messenger
 
@@ -520,7 +522,7 @@ status from received quantities. Neither action changes stock. Lifecycle events
 are retained in `details.lifecycle_history`. Receipts and lifecycle actions use
 existing document/product row locks and transactional stock validation.
 
-Pending-receipt and partially received POs support safe editing as described below. Replenishment creates saved
+Pending-receipt, partially received and received POs support safe editing as described below. Replenishment creates saved
 pending-receipt POs. Its existing `/replenishment/drafts` route/request IDs remain
 compatible, including normalized statuses in older replay snapshots. Dashboard
 open-PO counts and incoming-stock calculations use only the two receivable states;
@@ -564,11 +566,11 @@ unsaved input and reload/review the latest PO before retrying.
 Send existing line `id` values on edits. Omitted unreceived/open lines are removed;
 new lines omit `id` and receive monotonically increasing IDs. IDs are never
 renumbered or reused. Received/closed lines cannot be removed; their identity,
-tracking and pricing cannot change. Received line quantities can change only to
+tracking and non-rate pricing adjustments cannot change. Received line rates remain editable, and quantities can change only to
 an integer at least as large as the received quantity. Closed lines stay immutable.
 Vendor, currency, tax and shipping are locked after any receipt. Dates, payment
-terms, default receiving location and memo remain editable. Received and closed
-POs are read-only. Status and totals are recalculated; editing creates no stock
+terms and memo remain editable. Fully received POs can be edited; explicitly closed
+POs require reopening. Status and totals are recalculated; editing creates no stock
 movement and preserves receipt history. New receipt history includes currency,
 product identity and unit cost at receipt time. Existing history is retained.
 No schema migration is required for this step.
@@ -613,3 +615,222 @@ including inactive items already on historical POs. This supports vendor/currenc
 changes without fetching each item individually. Query validation returns 422;
 unknown suppliers return 404. The lookup creates no records or stock movements and
 responses are not cached. No database migration is required.
+
+
+## Paste validation for purchase-order lines
+
+`POST /api/v1/purchase-orders/items/validate` validates pasted rows without a row-count limit, without
+creating or updating any products, purchase orders, stock or history. The payload
+contains optional `supplier_id`/`currency` and a `rows` list of text fields `item`,
+`quantity`, `rate`, plus optional `product_id` for an explicitly selected match.
+Identifiers match active product SKU or the selected vendor's SKU exactly,
+case-insensitively. Other vendors' SKUs and fuzzy/name matches are excluded.
+
+The response contains `data` in original row order and an overall `valid` flag.
+Each row has `valid`, the matched item or null, normalized `quantity` and `rate`,
+and field-specific `errors`. Unknown and ambiguous identifiers require correction;
+explicit selections are accepted only when the active product actually matches
+that identifier. Quantities must be positive whole numbers up to 1000000000;
+rates accept up to 10 decimal places and round half up to four decimal places. Pasted rates
+are authoritative and are not replaced by vendor defaults. Repeated identifiers
+remain separate rows. Matching is batched, with bounded memory for shared vendor
+SKUs. Existing authentication and payload validation apply; no migration is needed.
+
+
+## Warehouse simplification and purchase-order vendor references
+
+Warehouse forms and API writes now accept name (plus optional opaque metadata)
+without address, city/state/ZIP/country, phone, email or notes. Those legacy JSON
+fields remain stored, are omitted from API responses, and cannot be edited through
+the warehouse API. Warehouse default selection, locations and stock remain supported.
+No warehouse schema migration or data deletion is needed.
+
+New purchase orders require `vendor_number`, a free-text reference up to 255 characters,
+distinct from the system-generated `number`. Outer whitespace is trimmed; case is
+preserved for display and ignored for uniqueness. Leading zeroes remain significant.
+A reference may be used by different vendors but cannot be reused for the same vendor,
+including closed POs. Creating a duplicate or editing a PO/vendor into a collision
+returns 409 with a Vendor # error. Empty/missing references on creation return 422.
+PATCH retains an existing reference if omitted; clearing it is rejected. Existing
+receipt and optimistic-edit protections still apply. PO views, lists/search and PDFs
+include Vendor #. The internal uniqueness key is never exposed in API responses.
+
+`Version20261119045903` adds nullable reference/key columns to the shared document table
+and a unique index on supplier plus normalized reference key. Existing POs are
+backfilled from their current number (or an archived vendor reference). It changes
+no stock or receipt history. Migration rollback archives the reference in JSON before
+dropping the columns, and reapplication restores it. Application checks run under a
+vendor row lock; the database index also prevents concurrent duplicate submissions.
+
+Replenishment creation requires `vendor_numbers` keyed by `supplier_id:currency`,
+for example `{"4:USD":"501"}`. Each selected supplier/currency group must have a
+reference; multiple POs for the same vendor need different references. References
+participate in idempotency hashing, so changing them while reusing a new request ID's
+saved payload conflicts. Legacy idempotency replays remain readable. Review forms
+collect the references before creating any POs.
+
+
+## Independent purchase-order item receipts
+
+Each posting creates an independent `inv_item_receipt` linked to its purchase order;
+one PO can have many receipts. Receipt lines remain JSON snapshots, consistent with
+other inventory documents, and contain stable PO line IDs, quantities, item/location
+labels, original ordered/previously received quantities, unit cost, tracking, and
+stock movement IDs. New stock movements reference the receipt through a foreign key.
+Receipts, movements and PO counters/status commit in one transaction under the PO
+row lock. Received quantities are cumulative and can exceed ordered quantities.
+
+- `GET /api/v1/purchase-orders/{id}/receipt-draft` returns only unclosed, outstanding
+  lines, prefilled to the remaining quantity, inherited PO warehouse, tracking mode,
+  and a current optimistic `edit_token`. No stock is posted by opening a draft.
+- `POST /api/v1/purchase-orders/{id}/item-receipts` requires `request_id` (UUID),
+  `edit_token`, and positive `items` containing `id` and `quantity_to_receive`. The warehouse is inherited from the PO. Optional receipt date, reference, notes and line-level
+  batch/serial/expiry fields are supported. Zero quantities are omitted by the UI.
+- A quantity above the remaining amount requires explicit `confirm_over_receipt: true`.
+  The confirmation and excess quantities are recorded. Closed lines stay protected.
+- Repeating an identical request UUID returns the original receipt without posting
+  stock again, even after the PO completes. Reusing it with different data or sending
+  an outdated token conflicts (409). Invalid/unconfirmed quantities return 422.
+- `GET /api/v1/item-receipts`, `GET /api/v1/item-receipts/{id}`, and
+  `GET /api/v1/purchase-orders/{id}/item-receipts` provide receipt history and current edit tokens.
+  Lists support search, pagination and optional `purchase_order_id` filtering.
+- Legacy `POST /purchase-orders/{id}/receive` remains compatible, returning the PO
+  while creating the same independent receipt. Request UUID/token are optional for
+  legacy clients; the new UI always supplies both. PO JSON receipt history remains
+  a compatibility mirror, not the primary receipt store.
+
+Migration `Version20261119052116` creates the receipt table, adds the movement link,
+and backfills each legacy JSON receipt without reposting stock or changing PO data.
+Legacy labels are inferred from current product/location data; unknown historical
+costs remain null and inferred records are identified in the API/UI. Old movement
+links remain null rather than being guessed. Rollback refuses to remove a table
+containing audit records; preserve receipts before removing support.
+
+Checks: functional API tests cover partial/final receipts, multiple records, draft
+filtering, posting rollback, explicit locations, stale edits, over-receipt confirmation,
+receipt corrections and retries. Optional MariaDB checks are
+`tests/Inventory/check-item-receipt-migration.php before|after` and
+`tests/Inventory/check-item-receipt-concurrency.php`, using `INVENTORY_MYSQL_TEST_URL`
+for a dedicated database (Symfony appends `_test`). Never run them on live data.
+
+
+### Warehouse receiving
+
+PO create/PATCH accepts `warehouse_id`; PO views return effective `warehouse_id` and
+`warehouse`, including a legacy fallback through the former PO receiving location.
+The frontend requires a warehouse; old API/replenishment drafts may omit it, but
+new item-receipt posting and receipt drafts require one before receiving. A warehouse
+referenced by a PO cannot be deleted. Warehouses remain name-only in user forms.
+
+`PurchaseOrderWarehouse` resolves one managed receiving location for each warehouse,
+creating it transactionally on the first successful receipt. A pessimistic warehouse
+row lock prevents two POs from creating competing receiving locations. Stock remains
+in the established location-based ledger and is included in warehouse stock queries.
+The managed location ID is stored in the warehouse's existing details JSON; PO
+warehouse IDs and immutable receipt warehouse snapshots use document/receipt JSON.
+No additional schema migration is needed.
+
+Receipt line requests omit locations. Server-selected destinations cannot be overridden
+on warehouse POs, including through the legacy receive endpoint. Historic receipts
+are not moved or rewritten. Changing a PO warehouse affects subsequent receipts;
+already posted receipts retain the warehouse name/ID captured when posted. Legacy
+location-based API receiving remains compatible for POs without an associated warehouse.
+Tracking controls are absent from the new receipt UI; existing PO line batch/expiry
+and unused serials are inherited automatically when available. Existing ledger
+validation for tracked products remains enforced; missing trace data is never fabricated.
+
+
+## Inventory stock sorting
+
+`GET /products?sort_by=stock&sort_dir=asc|desc` orders by the same summed on-hand
+quantity displayed in the inventory list. The aggregate includes all locations,
+or only the selected `warehouse_id` when scoped. Products with no balances sort
+as zero, and negative quantities sort numerically. The database orders before
+pagination, with product ID as a stable tie breaker. Existing search/date/category/
+visibility/low-stock filters remain in effect. No schema migration is needed.
+
+
+## Universal monetary precision
+
+All monetary writes use `DecimalAmount`: decimal strings accept up to 10 fractional
+and 10 integer digits, including leading-decimal values such as `.07`. Values round
+half up to four decimal places before storage and calculation; unnecessary trailing
+zeroes are removed down to a minimum of two. Overflow after rounding is rejected.
+Negative adjustments are supported only where the operation already permits them.
+Quantities remain integers.
+
+This applies to product prices/costs, supplier costs, PO/sales rates, taxes, shipping,
+discounts, payments/refunds, credit limits, bulk price changes, and both synchronous
+and Messenger CSV imports. Document totals, valuation, forecasts and receipt snapshots
+retain four-decimal precision. Shared frontend controls and PDFs show two decimal
+places. Display formatting never replaces a stored amount; untouched edits preserve
+all four digits. API responses and data exports retain the underlying precision.
+Existing string/JSON storage supports this policy without a schema migration or
+rewriting historical transactions.
+
+Checks cover half-up boundaries, tiny values, overflow, 11-digit rejection, vendor
+lookup/pasted validation, PO preview/save/received-line edits, sales discounts, payments,
+imports and browser edits that display two decimals while preserving four internally.
+
+
+## Purchase orders without a line limit
+
+PO creation, previews, updates, pasted-item validation and item receipts no longer
+impose the 500-line limit. They still require a nonempty list with valid item data.
+The shared payload DTO delegates count checks to resource services, so other document
+types retain their existing limits. Stock quantity bounds and all transactional,
+optimistic-lock, receipt idempotency and received-line protections remain unchanged.
+
+Product hydration and exact pasted SKU/vendor-SKU matching use internal batches.
+Exact-match counting stays correct when an item's product SKU and vendor SKU fall
+in different batches. The selected-ID lookup endpoint retains its per-request batch
+size; the frontend issues multiple requests for larger orders. Receipt line IDs use
+an indexed lookup, and closing multiple lines uses a membership map instead of
+repeated scans. Order size is not limited by these implementation batch sizes.
+
+Tests cover a PO with 1,002 lines through preview/create/edit/receipt/closure and
+retry, a 601-item distinct paste including cross-batch ambiguity, large parser/appends,
+and browser paste/add/edit/receive with 502 lines. No schema migration is required.
+
+
+## Item receipt corrections
+
+`PATCH /api/v1/item-receipts/{id}` accepts `edit_token`, UUID `request_id`,
+`items: [{id, quantity_to_receive}]`, and `confirm_over_receipt`. Only existing
+receipt rows may be supplied; omitted or zero-quantity rows are removed. An empty
+list voids the receipt while retaining its record and correction history. Products,
+warehouse, original location, tracking identity and historical unit costs stay fixed.
+Receipts cannot be deleted through the API. Additional items use a new PO receipt.
+
+Corrections post delta movements (`receipt_adjustment`) linked to the receipt,
+adjust cumulative PO received quantities, and recalculate PO status in one transaction.
+Reducing receipts reopens affected lines, including closed remainders. Other receipts
+and unrelated closed lines remain intact. Over-receipts require explicit confirmation.
+Reductions cannot reverse stock already consumed, reserved or moved away from the
+original location. Batch and serial identity are preserved; serialized corrections
+require available original serials or unused serials already supplied by the PO.
+
+The PO row lock serializes receipt corrections, new receipts and PO edits. Stale
+receipt/PO tokens return 409. Replaying the same correction UUID and quantities
+returns the current record without posting duplicate movements; reusing the UUID
+with different quantities returns 409. Revision, before/after snapshots and movement
+IDs are retained in receipt JSON history. No schema migration is needed.
+
+Received PO lines permit quantity and rate edits only. The item cannot change or
+be removed, and ordered quantity must cover all received units, including confirmed
+over-receipts. Prior receipt costs stay unchanged; future receipts use the new rate.
+
+This follows the separate, editable item receipt workflow described by
+[NetSuite item receipts](https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_N2411320.html).
+Optional MariaDB concurrency verification:
+`tests/Inventory/check-item-receipt-edit-concurrency.php`, using the dedicated test
+DB configured through `INVENTORY_MYSQL_TEST_URL`.
+
+
+## Normalized purchasing schema (2026.1 record model)
+
+Purchase-order headers and lines, receipt lines and correction revisions now use
+relational storage. Existing API IDs and field names remain compatible through a
+Doctrine storage adapter. Incoming-stock/dashboard queries use typed PO data;
+original JSON remains an archive. See [storage and deployment notes](PURCHASE-ORDER-STORAGE.md)
+and the [updated schema plan](PURCHASE-ORDER-SCHEMA-PLAN.md).

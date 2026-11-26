@@ -50,8 +50,9 @@ final class PurchaseOrderLifecycle
                     throw new UnprocessableEntityHttpException('Invalid line identifier.');
                 }
             }
+            $selected = array_fill_keys($ids, true);
             foreach ($po->items as &$line) {
-                if (in_array($line['id'], $ids, true)) {
+                if (isset($selected[$line['id']])) {
                     $line['closed'] = true;
                 }
             }

@@ -17,6 +17,7 @@ final readonly class PurchaseOrderItemQuery
         #[Assert\Length(max: 5499)]
         #[Assert\Regex('/^[1-9]\d{0,9}(?:,[1-9]\d{0,9}){0,499}$/D')]
         public ?string $ids = null,
+        #[Assert\Positive] public ?int $stock_location_id = null,
     ) {
     }
 }

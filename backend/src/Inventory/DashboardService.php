@@ -29,83 +29,75 @@ final readonly class DashboardService
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $currency = preg_match('/^[A-Z]{3}$/D', $this->currency) ? $this->currency : $this->defaultCurrency;
         $db = $this->em->getConnection();
-        // Each independently stocked product contributes once.
-        $stock = $db->fetchAllKeyValue('SELECT product_id, SUM(quantity) FROM inv_balance GROUP BY product_id');
-        $outbound = $db->fetchAllKeyValue('SELECT product_id, MAX(created_at) FROM inv_movement WHERE quantity < 0 GROUP BY product_id');
-        $catalog = $db->fetchAllAssociative('SELECT p.*, c.name AS category_name FROM inv_product p LEFT JOIN inv_category c ON c.id = p.category_id ORDER BY p.id DESC');
-        $roots = [];
-        $physical = [];
-        foreach ($catalog as $row) {
-            $row['id'] = (int) $row['id'];
-            $row['is_active'] = (bool) $row['is_active'];
-            $row['min_stock'] = (int) $row['min_stock'];
-            $physical[$row['id']] = $row;
-
-            $roots[$row['id']] = [
-                'id' => $row['id'], 'name' => $row['name'], 'sku' => $row['sku'],
-                'is_active' => $row['is_active'], 'min_stock' => $row['min_stock'],
-                'stock' => 0, 'category_id' => null !== $row['category_id'] ? (int) $row['category_id'] : null,
-                'category' => $row['category_name'], 'created_at' => $row['created_at'],
-                'last_outbound' => null, 'total_value' => '0.00', 'cost_value' => '0.00',
-                'price' => $row['price'], 'cost' => $row['cost'],
-            ];
-        }
-        foreach ($physical as $row) {
-            $rootId = $row['id'];
-            if (!isset($roots[$rootId])) {
-                continue;
-            }
-            $root = &$roots[$rootId];
-            $quantity = (int) ($stock[$row['id']] ?? 0);
-            $root['stock'] += $quantity;
-            $last = $outbound[$row['id']] ?? null;
-            if ($last && (!$root['last_outbound'] || $last > $root['last_outbound'])) {
-                $root['last_outbound'] = $last;
-            }
-            if ($row['is_active'] && $root['is_active']) {
-                $root['total_value'] = (string) BigDecimal::of($root['total_value'])->plus(BigDecimal::of($row['price'])->multipliedBy($quantity));
-                $root['cost_value'] = (string) BigDecimal::of($root['cost_value'])->plus(BigDecimal::of($row['cost'])->multipliedBy($quantity));
-            }
-            unset($root);
-        }
         $values = ['totalValue' => [$currency => '0.00'], 'revenueThisMonth' => [$currency => '0.00'], 'outstandingReceivables' => [$currency => '0.00'], 'deadStockValue' => [$currency => '0.00']];
-        $stats = ['totalProducts' => count($roots), 'lowStockProducts' => 0, 'categories' => (int) $db->fetchOne('SELECT COUNT(*) FROM inv_category'), 'locations' => (int) $db->fetchOne('SELECT COUNT(*) FROM inv_location'), 'totalOrders' => 0, 'pendingOrders' => 0, 'deadStockCount' => 0, 'pendingPurchaseOrders' => 0, 'inTransitTransfers' => 0];
-        $categories = [];
-        $low = [];
-        $top = [];
+        $stats = ['totalProducts' => 0, 'lowStockProducts' => 0, 'categories' => (int) $db->fetchOne('SELECT COUNT(*) FROM inv_category'), 'locations' => (int) $db->fetchOne('SELECT COUNT(*) FROM inv_location'), 'totalOrders' => 0, 'pendingOrders' => 0, 'deadStockCount' => 0, 'pendingPurchaseOrders' => 0, 'inTransitTransfers' => 0];
+        $categories = $low = $top = $recent = $suggestions = [];
+        $backorders = BackorderedInventory::emptyPage();
         $deadCutoff = $now->modify('-90 days')->format('Y-m-d H:i:s');
-        foreach ($roots as $product) {
-            if (!$product['is_active']) {
-                continue;
-            }
-            if ($product['stock'] <= $product['min_stock']) {
-                $low[] = $product;
-                ++$stats['lowStockProducts'];
-            }
-            if ($product['stock'] > 0) {
-                $top[] = $product;
-            }
-            $this->add($values['totalValue'], $currency, $product['total_value']);
-            $key = $product['category_id'] ?? 'uncategorized';
-            $categories[$key] ??= ['id' => $product['category_id'], 'name' => $product['category'] ?? 'Uncategorized', 'count' => 0, 'value' => '0.00'];
-            ++$categories[$key]['count'];
-            $categories[$key]['value'] = (string) BigDecimal::of($categories[$key]['value'])->plus($product['total_value']);
-            if ($product['stock'] > 0 && $product['created_at'] <= $deadCutoff && (!$product['last_outbound'] || $product['last_outbound'] < $deadCutoff)) {
-                ++$stats['deadStockCount'];
-                $this->add($values['deadStockValue'], $currency, $product['cost_value']);
+        // Keep only five rows per widget; aggregates still include the complete catalog.
+        foreach ($this->replenishment->catalogBatches() as $batch) {
+            $ids = array_column($batch['products'], 'id');
+            $outbound = $db->fetchAllKeyValue('SELECT product_id, MAX(created_at) FROM inv_movement WHERE quantity < 0 AND product_id IN (?) GROUP BY product_id', [$ids], [\Doctrine\DBAL\ArrayParameterType::INTEGER]);
+            foreach ($batch['products'] as $row) {
+                ++$stats['totalProducts'];
+                $id = (int) $row['id'];
+                $quantity = $batch['stock'][$id] ?? 0;
+                $backorder = BackorderedInventory::item($row, $quantity, $batch['reserved'][$id] ?? 0);
+                if ($backorder) {
+                    BackorderedInventory::append($backorders, $backorder);
+                }
+                $active = (bool) $row['is_active'];
+                $product = [
+                    'id' => $id, 'name' => $row['name'], 'sku' => $row['sku'],
+                    'is_active' => $active, 'min_stock' => (int) $row['min_stock'],
+                    'stock' => $quantity, 'category_id' => null !== $row['category_id'] ? (int) $row['category_id'] : null,
+                    'category' => $row['category_name'], 'created_at' => $row['created_at'],
+                    'last_outbound' => $outbound[$id] ?? null,
+                    'total_value' => $active ? DecimalAmount::value(BigDecimal::of($row['price'])->multipliedBy($quantity)) : '0.00',
+                    'cost_value' => $active ? DecimalAmount::value(BigDecimal::of($row['cost'])->multipliedBy($quantity)) : '0.00',
+                    'price' => $row['price'], 'cost' => $row['cost'],
+                ];
+                $this->keep($recent, $product, static fn ($a, $b) => strcmp($b['created_at'], $a['created_at']) ?: $b['id'] <=> $a['id']);
+                if (!$active) {
+                    continue;
+                }
+                $position = $batch['positions'][$id];
+                if ($quantity <= $product['min_stock']) {
+                    ++$stats['lowStockProducts'];
+                    $this->keep($low, $product + $position, static fn ($a, $b) => $a['stock'] <=> $b['stock'] ?: $a['id'] <=> $b['id']);
+                }
+                if ($quantity > 0) {
+                    $this->keep($top, $product, static fn ($a, $b) => BigDecimal::of($b['total_value'])->compareTo($a['total_value']) ?: $a['id'] <=> $b['id']);
+                }
+                if ($position['needs_reorder']) {
+                    $this->keep($suggestions, $position, ReplenishmentService::compare(...));
+                }
+                $this->add($values['totalValue'], $currency, $product['total_value']);
+                $key = $product['category_id'] ?? 'uncategorized';
+                $categories[$key] ??= ['id' => $product['category_id'], 'name' => $product['category'] ?? 'Uncategorized', 'count' => 0, 'value' => '0.00'];
+                ++$categories[$key]['count'];
+                $categories[$key]['value'] = (string) BigDecimal::of($categories[$key]['value'])->plus($product['total_value']);
+                if ($quantity > 0 && $product['created_at'] <= $deadCutoff && (!$product['last_outbound'] || $product['last_outbound'] < $deadCutoff)) {
+                    ++$stats['deadStockCount'];
+                    $this->add($values['deadStockValue'], $currency, $product['cost_value']);
+                }
             }
         }
         $orders = [];
         $purchases = [];
-        $suppliers = [];
         $monthStart = $now->format('Y-m-01');
         $monthEnd = $now->format('Y-m-t');
         // JSON line totals use the same decimal calculator as document writes; no float SQL arithmetic.
-        $documents = $db->iterateAssociative('SELECT d.*, c.name AS customer_name, s.name AS supplier_name, s.is_active AS supplier_active FROM inv_document d LEFT JOIN inv_customer c ON c.id = d.customer_id LEFT JOIN inv_supplier s ON s.id = d.supplier_id ORDER BY d.created_at DESC, d.id DESC');
-        foreach ($documents as $document) {
+        foreach ($this->documents() as $document) {
             $details = json_decode($document['details'], true, flags: JSON_THROW_ON_ERROR);
             $items = json_decode($document['items'], true, flags: JSON_THROW_ON_ERROR);
             $kind = $document['kind'];
+            if ('purchase-orders' === $kind) {
+                $details = ['currency' => $document['po_currency'], 'order_date' => $document['po_date']];
+            }
+            if ('orders' === $kind && isset($document['so_total'])) {
+                $details = ['currency' => $document['so_currency'], 'order_date' => $document['so_date'], 'customer_name' => $document['so_customer'], 'payments' => [['type' => 'pay', 'amount' => (string) $document['so_paid']]]];
+            }
             if ('stock-transfers' === $kind) {
                 if ('shipped' === $document['status']) {
                     ++$stats['inTransitTransfers'];
@@ -118,7 +110,7 @@ final readonly class DashboardService
             if (!preg_match('/^[A-Z]{3}$/D', $documentCurrency)) {
                 $documentCurrency = $currency;
             }
-            $total = $this->totals->calculate($items, $details)['total'];
+            $total = 'purchase-orders' === $kind ? DecimalAmount::value(BigDecimal::of((string) $document['po_total'])) : (isset($document['so_total']) ? DecimalAmount::value(BigDecimal::of((string) $document['so_total'])) : $this->totals->calculate($items, $details)['total']);
             $summary = ['id' => (int) $document['id'], 'number' => $document['number'], 'status' => $document['status'], 'total' => $total, 'currency' => $documentCurrency, 'created_at' => $document['created_at'], 'order_date' => $details['order_date'] ?? substr($document['created_at'], 0, 10)];
             if ('purchase-orders' === $kind) {
                 if (in_array($document['status'], ['pending_receipt', 'partially_received'], true)) {
@@ -127,16 +119,10 @@ final readonly class DashboardService
                 if (count($purchases) < 5) {
                     $purchases[] = $summary + ['supplier' => $document['supplier_name']];
                 }
-                if ('closed' !== $document['status'] && $document['supplier_active']) {
-                    foreach ($items as $line) {
-                        $id = (int) $line['product_id'];
-                        $suppliers[$id] ??= ['supplier_id' => (int) $document['supplier_id'], 'supplier' => $document['supplier_name'], 'unit_cost' => $line['unit_price'], 'currency' => $documentCurrency];
-                    }
-                }
                 continue;
             }
             ++$stats['totalOrders'];
-            if ('pending' === $document['status']) {
+            if (in_array($document['status'], ['pending', 'pending_fulfillment', 'partially_fulfilled'], true)) {
                 ++$stats['pendingOrders'];
             }
             if (count($orders) < 5) {
@@ -168,14 +154,6 @@ final readonly class DashboardService
             }
             $stats['byCurrency'][$key] = $rows;
         }
-        usort($low, static fn ($a, $b) => $a['stock'] <=> $b['stock'] ?: $a['id'] <=> $b['id']);
-        usort($top, static fn ($a, $b) => BigDecimal::of($b['total_value'])->compareTo($a['total_value']) ?: $a['id'] <=> $b['id']);
-        $recent = array_values($roots);
-        usort($recent, static fn ($a, $b) => strcmp($b['created_at'], $a['created_at']) ?: $b['id'] <=> $a['id']);
-        $positions = array_column($this->replenishment->suggestions(false, false), null, 'id');
-        $suggestions = array_slice(array_values(array_filter($positions, static fn ($row) => $row['needs_reorder'])), 0, 5);
-        $low = array_map(static fn ($product) => $product + ($positions[$product['id']] ?? []), $low);
-
         $days = [];
         for ($i = 6; $i >= 0; --$i) {
             $days[$now->modify("-$i days")->format('Y-m-d')] = ['inbound' => 0, 'outbound' => 0, 'total' => 0];
@@ -192,11 +170,42 @@ final readonly class DashboardService
             $row['quantity'] = (int) $row['quantity'];
         } unset($row);
 
-        return ['generatedAt' => $now->format(DATE_ATOM), 'currency' => $currency, 'stats' => $stats, 'recentProducts' => array_slice($recent, 0, 5), 'lowStockProducts' => array_slice($low, 0, 5), 'reorderSuggestions' => $suggestions, 'recentOrders' => $orders, 'recentPurchaseOrders' => $purchases, 'stockByCategory' => array_values($categories), 'topProducts' => array_slice($top, 0, 5), 'stockMovements' => array_map(static fn ($date, $amounts) => ['date' => $date] + $amounts, array_keys($days), array_values($days)), 'recentActivity' => $activity];
+        return ['generatedAt' => $now->format(DATE_ATOM), 'currency' => $currency, 'stats' => $stats, 'backorderedInventory' => $backorders, 'recentProducts' => array_slice($recent, 0, 5), 'lowStockProducts' => array_slice($low, 0, 5), 'reorderSuggestions' => $suggestions, 'recentOrders' => $orders, 'recentPurchaseOrders' => $purchases, 'stockByCategory' => array_values($categories), 'topProducts' => array_slice($top, 0, 5), 'stockMovements' => array_map(static fn ($date, $amounts) => ['date' => $date] + $amounts, array_keys($days), array_values($days)), 'recentActivity' => $activity];
+    }
+
+    private function keep(array &$rows, array $row, callable $compare): void
+    {
+        $rows[] = $row;
+        usort($rows, $compare);
+        if (count($rows) > 5) {
+            array_pop($rows);
+        }
+    }
+
+    private function documents(): \Generator
+    {
+        $db = $this->em->getConnection();
+        $sales = $db->createSchemaManager()->tablesExist(['inv_sales_order']);
+        $cursor = null;
+        do {
+            $where = " WHERE d.kind IN ('orders', 'purchase-orders', 'stock-transfers')";
+            $params = [];
+            if ($cursor) {
+                $where .= ' AND (d.created_at < ? OR (d.created_at = ? AND d.id < ?))';
+                $params = [$cursor['created_at'], $cursor['created_at'], $cursor['id']];
+            }
+            $selectSales = $sales ? ", so.total AS so_total, so.currency_code AS so_currency, so.order_date AS so_date, so.customer_name AS so_customer, (SELECT COALESCE(SUM(CASE WHEN pay.type='pay' THEN pay.amount ELSE -pay.amount END),0) FROM inv_sales_order_payment pay WHERE pay.sales_order_id=d.id) AS so_paid" : '';
+            $jsonKinds = "('purchase-orders')";
+            $rows = $db->fetchAllAssociative('SELECT d.id,d.kind,d.number,d.status,d.created_at,CASE WHEN (d.kind IN '.$jsonKinds.' OR '.($sales ? 'so.document_id IS NOT NULL' : '1=0').") THEN '[]' ELSE d.items END AS items,CASE WHEN (d.kind IN ".$jsonKinds.' OR '.($sales ? 'so.document_id IS NOT NULL' : '1=0').") THEN '[]' ELSE d.details END AS details,h.total AS po_total,h.currency_code AS po_currency,h.order_date AS po_date,c.name AS customer_name,s.name AS supplier_name".$selectSales.' FROM inv_document d LEFT JOIN inv_purchase_order h ON h.document_id=d.id LEFT JOIN inv_customer c ON c.id=d.customer_id LEFT JOIN inv_supplier s ON s.id=h.vendor_id'.($sales ? ' LEFT JOIN inv_sales_order so ON so.document_id=d.id' : '').$where.' ORDER BY d.created_at DESC,d.id DESC LIMIT 100', $params);
+            foreach ($rows as $row) {
+                yield $row;
+            }
+            $cursor = $rows ? end($rows) : null;
+        } while (100 === count($rows));
     }
 
     private function add(array &$amounts, string $currency, string $value): void
     {
-        $amounts[$currency] = (string) BigDecimal::of($amounts[$currency] ?? '0.00')->plus($value)->toScale(2);
+        $amounts[$currency] = DecimalAmount::value(BigDecimal::of($amounts[$currency] ?? '0.00')->plus($value));
     }
 }

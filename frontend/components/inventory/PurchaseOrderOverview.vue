@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayDecimal } from '~/shared/decimal'
 import type { InventoryRecord } from '~/shared/inventory'
 import { display } from '~/utils/inventory'
 defineProps<{ record: InventoryRecord }>()
@@ -11,6 +12,10 @@ defineProps<{ record: InventoryRecord }>()
                 <div>
                     <dt>Vendor</dt>
                     <dd><InventoryReference resource="suppliers" :id="record.supplier_id" /></dd>
+                </div>
+                <div>
+                    <dt>Vendor #</dt>
+                    <dd>{{ record.vendor_number || '—' }}</dd>
                 </div>
                 <div>
                     <dt>Order date</dt>
@@ -29,13 +34,13 @@ defineProps<{ record: InventoryRecord }>()
                     <dd>{{ record.details?.payment_terms || '—' }}</dd>
                 </div>
                 <div>
-                    <dt>Receiving location</dt>
+                    <dt>Location</dt>
                     <dd>
                         <InventoryReference
-                            v-if="record.details?.location_id"
+                            v-if="record.warehouse_id"
                             resource="locations"
-                            :id="record.details.location_id"
-                        /><span v-else>Choose when receiving</span>
+                            :id="record.warehouse_id"
+                        /><span v-else>Select a location before receiving</span>
                     </dd>
                 </div>
             </dl>
@@ -46,7 +51,7 @@ defineProps<{ record: InventoryRecord }>()
             <dl>
                 <div v-for="key in ['subtotal', 'discount', 'tax', 'shipping', 'total']" :key="key">
                     <dt>{{ key === 'shipping' ? 'Shipping' : key[0]!.toUpperCase() + key.slice(1) }}</dt>
-                    <dd>{{ record[key] ?? '—' }} {{ record.details?.currency || '—' }}</dd>
+                    <dd>{{ displayDecimal(record[key] ?? '—') }} {{ record.details?.currency || '—' }}</dd>
                 </div>
             </dl>
         </aside>

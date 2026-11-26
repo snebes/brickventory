@@ -1,3 +1,4 @@
+import { normalizeDecimal, displayDecimal } from '~/shared/decimal'
 import { purchaseOrderLines } from '~/shared/purchaseOrders'
 import type { Field, InventoryRecord } from '~/shared/inventory'
 
@@ -12,6 +13,28 @@ export function errorMessage(error: any): string {
     )
 }
 export function label(key: string): string {
+    const buckets: Record<string, string> = {
+        quantityOnOrder: 'On order',
+        quantityOnHand: 'On hand',
+        quantityAvailable: 'Available',
+        quantityBackOrdered: 'Backordered',
+        quantityCommitted: 'Committed',
+    }
+    if (buckets[key]) return buckets[key]
+    const storage: Record<string, string> = {
+        warehouse_id: 'Location',
+        stock_location: 'Location',
+        stock_location_id: 'Location',
+        warehouse: 'Location',
+        location_id: 'Location',
+        location: 'Location',
+        from_location_id: 'From location',
+        to_location_id: 'To location',
+        receiving_location_id: 'Receiving location',
+        receiving_bin_id: 'Receiving location',
+    }
+    if (storage[key]) return storage[key]
+    if (key === 'vendor_number') return 'Vendor #'
     return key
         .replaceAll('_', ' ')
         .replace(/\bid\b/g, 'ID')
@@ -19,6 +42,31 @@ export function label(key: string): string {
 }
 export function display(value: any, key = ''): string {
     if (value === undefined || value === null || value === '') return '—'
+    if (
+        [
+            'price',
+            'cost',
+            'unit_price',
+            'unit_cost',
+            'cost_price',
+            'rate',
+            'default_rate',
+            'line_amount',
+            'subtotal',
+            'total',
+            'discount',
+            'discount_value',
+            'tax',
+            'shipping',
+            'amount',
+            'amount_paid',
+            'balance_due',
+            'credit_limit',
+            'total_value',
+            'cost_value',
+        ].includes(key)
+    )
+        return displayDecimal(value)
     if (typeof value === 'boolean') return value ? 'Active' : 'Inactive'
     if (key.endsWith('_at') || key.endsWith('_date')) {
         const date = new Date(value)
@@ -43,7 +91,6 @@ export function formValues(fields: Field[], record?: InventoryRecord): Record<st
                             ? 'none'
                             : ''
             if (['json'].includes(field.type || '')) value = value ? JSON.stringify(value, null, 2) : ''
-            if (field.type === 'serials') value = Array.isArray(value) ? value.join('\n') : value
             return [field.key, value]
         }),
     )
@@ -62,34 +109,31 @@ export function formPayload(fields: Field[], values: Record<string, any>): Recor
             } catch {
                 throw new Error(`${field.label} must contain valid JSON.`)
             }
-        } else if (field.type === 'serials')
-            result[field.key] = String(value)
-                .split(/\r?\n/)
-                .map((v) => v.trim())
-                .filter(Boolean)
-        else if (['number', 'integer'].includes(field.type || '') || field.resource) {
+        } else if (['number', 'integer'].includes(field.type || '') || field.resource) {
             const number = Number(value)
             if (!Number.isSafeInteger(number)) throw new Error(`${field.label} must be a whole number.`)
             result[field.key] = number
         } else if (field.type === 'money') {
-            if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(String(value)))
-                throw new Error(`${field.label} needs a nonnegative amount with at most two decimal places.`)
-            result[field.key] = String(value)
+            result[field.key] = normalizeDecimal(value)
         } else result[field.key] = value
     }
     return result
 }
 export function canEdit(resource: string, record: InventoryRecord): boolean {
-    if (['orders'].includes(resource)) return ['pending', 'processing'].includes(record.status || '')
-    if (resource === 'purchase-orders') return ['pending_receipt', 'partially_received'].includes(record.status || '')
+    if (resource === 'orders')
+        return ['pending', 'processing', 'pending_fulfillment', 'partially_fulfilled', 'fulfilled'].includes(
+            record.status || '',
+        )
+    if (resource === 'purchase-orders')
+        return ['pending_receipt', 'partially_received', 'received'].includes(record.status || '')
     if (['stock-transfers'].includes(resource)) return record.status === 'draft'
     return ![
         'stock-audits',
+        'item-receipts',
         'order-returns',
         'stock-adjustments',
         'stock-balances',
         'stock-movements',
-        'trace-balances',
     ].includes(resource)
 }
 export function workflowActions(resource: string, record: InventoryRecord): string[] {
@@ -98,6 +142,8 @@ export function workflowActions(resource: string, record: InventoryRecord): stri
     if (resource !== 'purchase-orders' && approval === 'pending') return ['approve', 'reject', 'cancel']
     if (resource === 'orders' && state === 'processing' && record.items?.some((line) => line.shipped_quantity > 0))
         return ['ship']
+    if (resource === 'orders' && ['pending_fulfillment', 'partially_fulfilled', 'fulfilled', 'closed'].includes(state))
+        return state === 'closed' ? ['reopen'] : state === 'fulfilled' ? ['close'] : ['close', 'cancel']
     if (resource === 'orders')
         return (
             (
@@ -142,7 +188,7 @@ export function workflowActions(resource: string, record: InventoryRecord): stri
 }
 
 export function linePayload(resource: string, lines: any[], preserveIds = false): any[] {
-    if (resource === 'purchase-orders') lines = purchaseOrderLines(lines)
+    if (['purchase-orders', 'orders'].includes(resource)) lines = purchaseOrderLines(lines)
     if (!lines.length) throw new Error('Add at least one line item.')
     return lines.map((line) => {
         if (!Number.isInteger(Number(line.product_id)) || Number(line.product_id) < 1)
@@ -151,20 +197,11 @@ export function linePayload(resource: string, lines: any[], preserveIds = false)
             throw new Error('Enter a valid whole-number quantity on every line.')
         const result: Record<string, any> = { product_id: Number(line.product_id), quantity: Number(line.quantity) }
         if (preserveIds && line.id != null) {
-            if (!Number.isSafeInteger(line.id) || line.id < 1) throw new Error('Invalid purchase-order line ID.')
+            if (!Number.isSafeInteger(line.id) || line.id < 1) throw new Error('Invalid document line ID.')
             result.id = line.id
         }
-        for (const key of ['batch', 'expires_at']) if (line[key]) result[key] = line[key]
-        const serials = String(line.serialText ?? '')
-            .split(/\r?\n/)
-            .map((value) => value.trim())
-            .filter(Boolean)
-        if (serials.length) result.serials = serials
         if (['orders', 'purchase-orders'].includes(resource)) {
-            const price = String(line.unit_price ?? '')
-            if (!/^\d+(?:\.\d{1,2})?$/.test(price))
-                throw new Error('Enter unit prices with at most two decimal places.')
-            result[resource === 'orders' ? 'unit_price' : 'unit_cost'] = price
+            result[resource === 'orders' ? 'unit_price' : 'unit_cost'] = normalizeDecimal(line.unit_price)
         }
         if (resource === 'orders')
             for (const key of ['tax', 'discount_type', 'discount_value'])
@@ -173,9 +210,6 @@ export function linePayload(resource: string, lines: any[], preserveIds = false)
         if (resource === 'purchase-orders' && preserveIds && line.id != null) {
             // An explicit empty value clears editable metadata instead of retaining the old value.
             result.supplier_sku = line.supplier_sku || ''
-            result.batch = line.batch || ''
-            result.serials = serials
-            result.expires_at = line.expires_at || null
         }
         return result
     })
@@ -187,12 +221,14 @@ export function referenceResource(resource: string, key: string): string | undef
             product_id: 'products',
             customer_id: 'customers',
             supplier_id: 'suppliers',
-            warehouse_id: 'warehouses',
+            warehouse_id: 'locations',
             category_id: 'categories',
-            location_id: 'locations',
-            from_location_id: 'locations',
-            to_location_id: 'locations',
+            location_id: 'stock-posting',
+            from_location_id: 'stock-posting',
+            to_location_id: 'stock-posting',
             order_id: 'orders',
+            purchase_order_id: 'purchase-orders',
+            item_receipt_id: 'item-receipts',
             parent_id: resource,
         } as Record<string, string>
     )[key]

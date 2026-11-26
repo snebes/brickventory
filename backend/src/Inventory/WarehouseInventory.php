@@ -17,7 +17,7 @@ final class WarehouseInventory
 {
     use TransactionalInventory;
 
-    public function __construct(private EntityManagerInterface $em, private ManagerRegistry $registry, private InventoryService $inventory, private InventoryStockLedger $ledger)
+    public function __construct(private EntityManagerInterface $em, private ManagerRegistry $registry, private InventoryService $inventory, private InventoryStockLedger $ledger, private InventoryBuckets $buckets)
     {
     }
 
@@ -25,6 +25,7 @@ final class WarehouseInventory
     {
         $p = $this->inventory->getProduct($productId);
         $rows = [];
+        $positions = array_column($this->buckets->forProduct($productId), null, 'warehouse_id');
         foreach ($this->em->getRepository(Warehouse::class)->findBy([], ['name' => 'ASC']) as $w) {
             $stock = $reserved = 0;
             foreach ($this->em->getRepository(Balance::class)->findBy(['product' => $p]) as $balance) {
@@ -37,7 +38,8 @@ final class WarehouseInventory
             $levels = $p->details['warehouse_levels'][(string) $w->id] ?? [];
             $minimum = $levels['reorder_point'] ?? $levels['min_stock'] ?? $p->details['reorder_point'] ?? $p->minStock;
             $maximum = $levels['max_stock'] ?? $p->details['max_stock'] ?? null;
-            $rows[] = ['warehouse_id' => $w->id, 'warehouse' => $w->name, 'is_default' => $w->details['is_default'] ?? false, 'stock' => $stock, 'reserved_quantity' => $reserved, 'available_quantity' => $stock - $reserved, 'levels' => $levels, 'effective_min_stock' => $minimum, 'low_stock' => $stock - $reserved <= $minimum, 'over_capacity' => null !== $maximum && $stock > $maximum];
+            $bucket = $positions[$w->id] ?? ['quantityOnOrder' => 0, 'quantityOnHand' => 0, 'quantityAvailable' => 0, 'quantityBackOrdered' => 0, 'quantityCommitted' => 0, 'other_reserved_quantity' => 0, 'net_available_quantity' => 0];
+            $rows[] = $bucket + ['warehouse_id' => $w->id, 'warehouse' => $w->name, 'is_default' => $w->details['is_default'] ?? false, 'stock' => $stock, 'reserved_quantity' => $reserved, 'available_quantity' => $stock - $reserved, 'levels' => $levels, 'effective_min_stock' => $minimum, 'low_stock' => $stock - $reserved <= $minimum, 'over_capacity' => null !== $maximum && $stock > $maximum];
         }
 
         return $rows;

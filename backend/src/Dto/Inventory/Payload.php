@@ -66,7 +66,6 @@ final readonly class Payload
         public ?string $reason = null,
         #[Assert\Length(max: 10000)]
         public ?string $status = null,
-        #[Assert\Count(max: 500)]
         public ?array $items = null,
         public ?string $tax = null,
         public ?string $shipping = null,
@@ -74,6 +73,8 @@ final readonly class Payload
         public ?string $discount_value = null,
         public ?string $order_date = null,
         public ?string $expected_date = null,
+        #[Assert\Date] public ?string $expected_ship_date = null,
+        #[Assert\Length(max: 255)] public ?string $customer_reference = null,
         public ?string $customer_email = null,
         public ?string $customer_address = null,
         public ?string $source = null,
@@ -89,6 +90,11 @@ final readonly class Payload
         public ?int $min_stock = null,
         public ?int $category_id = null,
         public ?int $warehouse_id = null,
+        public ?int $stock_location_id = null,
+        public ?int $from_stock_location_id = null,
+        public ?int $to_stock_location_id = null,
+        public ?int $receiving_bin_id = null,
+        public ?bool $use_default_receiving_bin = null,
         public ?int $parent_id = null,
         public ?string $aisle = null,
         public ?string $shelf = null,
@@ -98,10 +104,6 @@ final readonly class Payload
         public ?string $reference = null,
         public ?string $method = null,
         public ?array $rows = null,
-        public ?string $tracking = null,
-        public ?string $batch = null,
-        public ?array $serials = null,
-        public ?string $expires_at = null,
         public ?bool $approval_required = null,
         public ?string $billing_city = null,
         public ?string $billing_state = null,
@@ -118,6 +120,11 @@ final readonly class Payload
         public ?int $reorder_point = null,
         public ?int $reorder_quantity = null,
         public ?int $max_stock = null,
+        #[Assert\Uuid] public ?string $request_id = null,
+        #[Assert\Date] public ?string $received_date = null,
+        public ?bool $confirm_over_receipt = null,
+        #[Assert\Length(max: 255)]
+        public ?string $vendor_number = null,
         #[Assert\Regex('/^[a-f0-9]{64}$/D')]
         public ?string $edit_token = null,
     ) {

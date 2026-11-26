@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { displayDecimal } from '~/shared/decimal'
+import PurchaseOrderReceiptDialog from './PurchaseOrderReceiptDialog.vue'
 import PurchaseOrderOverview from './PurchaseOrderOverview.vue'
 import PurchaseOrderItems from './PurchaseOrderItems.vue'
 import PurchaseOrderRelated from './PurchaseOrderRelated.vue'
@@ -24,13 +26,16 @@ const action = ref(''),
     closingLine = ref<number>(),
     deleting = ref(false),
     busy = ref(false)
+const hasArchivedTracking = computed(() => record.value?.items?.some((line) => line.batch || line.serials?.length))
 const actions = computed(() => (record.value ? workflowActions(props.resource, record.value) : []))
 const values = computed(() =>
     record.value
         ? Object.entries(
               props.resource === 'suppliers'
                   ? { name: record.value.name }
-                  : { ...record.value, ...record.value.details },
+                  : props.resource === 'locations'
+                    ? { name: record.value.name, is_active: record.value.is_active }
+                    : { ...record.value, ...record.value.details },
           ).filter(
               ([key, value]) =>
                   ![
@@ -47,6 +52,16 @@ const values = computed(() =>
                       'count_required',
                       'cycle_schedule_id',
                       'warehouse_levels',
+                      'warehouse_inventory',
+                      'edit_token',
+                      'next_line_id',
+                      'sales_history',
+                      'storage_history',
+                      'warehouse_name',
+                      'is_selectable',
+                      'receiving_bin_id',
+                      ...(props.resource === 'orders' ? ['location_id', 'stock_location_id'] : []),
+                      'stock_mode',
                   ].includes(key) &&
                   value !== null &&
                   value !== '',
@@ -98,7 +113,7 @@ async function closeLine() {
     busy.value = true
     error.value = ''
     try {
-        await api.action('purchase-orders', Number(props.id), 'close', { items: [{ id: closingLine.value }] })
+        await api.action(props.resource, Number(props.id), 'close', { items: [{ id: closingLine.value }] })
         closingLine.value = undefined
         await refresh()
     } catch (e) {
@@ -137,6 +152,15 @@ async function remove() {
                     <p>{{ record.sku || config.description }}</p>
                 </div>
                 <div class="actions">
+                    <NuxtLink
+                        v-if="
+                            resource === 'orders' &&
+                            ['pending_fulfillment', 'partially_fulfilled'].includes(record.status || '')
+                        "
+                        class="button primary"
+                        :to="`/orders/${id}/fulfill`"
+                        >Fulfill order</NuxtLink
+                    >
                     <NuxtLink v-if="canEdit(resource, record)" class="button" :to="`/${resource}/${id}/edit`"
                         >Edit</NuxtLink
                     ><button
@@ -150,10 +174,7 @@ async function remove() {
                     >
                         {{ label(value) }}</button
                     ><template v-if="['orders', 'purchase-orders'].includes(resource)"
-                        ><a
-                            class="button"
-                            :href="`/api/inventory/${resource}/${id}/${resource === 'orders' ? 'invoice' : 'document'}`"
-                            >Download PDF</a
+                        ><a class="button" :href="`/api/inventory/${resource}/${id}/document`">Download PDF</a
                         ><button @click="action = resource === 'orders' ? 'email-invoice' : 'email'">
                             Email document
                         </button></template
@@ -164,30 +185,37 @@ async function remove() {
                 <button v-if="record.status !== 'cancelled'" @click="action = 'pay'">Record payment</button
                 ><button v-if="Number(record.amount_paid) > 0" @click="action = 'refund'">Record refund</button
                 ><button
-                    v-if="['processing', 'shipped', 'delivered'].includes(record.status || '')"
+                    v-if="
+                        ['processing', 'shipped', 'delivered', 'partially_fulfilled', 'fulfilled', 'closed'].includes(
+                            record.status || '',
+                        )
+                    "
                     @click="action = 'return'"
                 >
                     Receive return</button
                 ><NuxtLink class="button" to="/order-returns/new">Create return request</NuxtLink>
             </div>
             <section v-if="closingLine" class="panel detail-section" role="alert">
-                <p>Close the remaining quantity on line {{ closingLine }}? Received stock stays unchanged.</p>
+                <p>Close the remaining quantity on line {{ closingLine }}? Stock stays unchanged.</p>
                 <button :disabled="busy" @click="closeLine">Confirm close line</button
                 ><button :disabled="busy" @click="closingLine = undefined">Keep line open</button>
             </section>
             <InventoryDuplicate v-if="resource === 'products'" :product-id="record.id" />
             <InventoryWarehouseLevels v-if="resource === 'products'" :product-id="record.id" />
-            <InventorySerials
-                v-if="resource === 'products' && record.details?.tracking === 'serial'"
-                :product-id="record.id" />
             <InventoryCountReview v-if="resource === 'stock-audits'" :record="record" @saved="refresh()" />
-            <section v-if="resource === 'warehouses'" class="panel detail-section">
-                <h2>Warehouse defaults</h2>
-                <button :disabled="busy" @click="setDefaultWarehouse">Set as default warehouse</button>
+            <section v-if="resource === 'locations'" class="panel detail-section">
+                <h2>Location defaults</h2>
+                <button :disabled="busy" @click="setDefaultWarehouse">Set as default location</button>
             </section>
             <section v-if="resource === 'orders'" class="panel detail-section actions">
                 <a class="button" :href="`/api/inventory/orders/${id}/pick-list`">Download pick list</a
                 ><NuxtLink class="button" to="/shipments">View fulfillment</NuxtLink
+                ><NuxtLink
+                    v-for="shipment in record.details?.shipments || []"
+                    :key="shipment.fulfillment_id"
+                    class="button"
+                    :to="`/shipments/${shipment.fulfillment_id}`"
+                    >{{ shipment.number }} · {{ shipment.status }}</NuxtLink
                 ><a
                     v-for="(shipment, index) in record.details?.shipments || []"
                     :key="index"
@@ -226,27 +254,51 @@ async function remove() {
                         <thead>
                             <tr>
                                 <th>Line</th>
-                                <th>Product</th>
+                                <th>Item</th>
+                                <th v-if="resource === 'orders'">Name</th>
                                 <th>Quantity</th>
                                 <th>Unit price</th>
-                                <th>Received</th>
+                                <th v-if="resource !== 'orders'">Received</th>
+                                <th v-if="resource === 'orders'">Picked</th>
+                                <th v-if="resource === 'orders'">Packed</th>
                                 <th>Shipped</th>
                                 <th>Returned</th>
-                                <th>Tracking</th>
+                                <th v-if="hasArchivedTracking">Historical tracking</th>
+                                <th v-if="resource === 'orders'">Line status</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="line in record.items" :key="line.id">
                                 <td>{{ line.id }}</td>
                                 <td>
-                                    <NuxtLink :to="`/products/${line.product_id}`">#{{ line.product_id }}</NuxtLink>
+                                    <NuxtLink :to="`/products/${line.product_id}`">{{
+                                        line.sku || `#${line.product_id}`
+                                    }}</NuxtLink>
                                 </td>
+                                <td v-if="resource === 'orders'">{{ line.name }}</td>
                                 <td>{{ line.quantity }}</td>
-                                <td>{{ line.unit_price || '—' }}</td>
-                                <td>{{ line.received_quantity || 0 }}</td>
+                                <td>{{ displayDecimal(line.unit_price || '—') }}</td>
+                                <td v-if="resource !== 'orders'">{{ line.received_quantity || 0 }}</td>
+                                <td v-if="resource === 'orders'">{{ line.picked_quantity || 0 }}</td>
+                                <td v-if="resource === 'orders'">{{ line.packed_quantity || 0 }}</td>
                                 <td>{{ line.shipped_quantity || 0 }}</td>
                                 <td>{{ line.returned_quantity || 0 }}</td>
-                                <td>{{ [line.batch, ...(line.serials || [])].filter(Boolean).join(', ') || '—' }}</td>
+                                <td v-if="hasArchivedTracking">{{ [line.batch, ...(line.serials || [])].filter(Boolean).join(', ') || '—' }}</td>
+                                <td v-if="resource === 'orders'">
+                                    <span v-if="line.closed">Closed</span
+                                    ><button
+                                        v-else-if="
+                                            line.quantity > (line.shipped_quantity || 0) &&
+                                            (line.picked_quantity || 0) === (line.shipped_quantity || 0) &&
+                                            record.status !== 'cancelled'
+                                        "
+                                        @click="closingLine = line.id"
+                                    >
+                                        Close line</button
+                                    ><span v-else>{{
+                                        line.quantity <= (line.shipped_quantity || 0) ? 'Fulfilled' : 'Open'
+                                    }}</span>
+                                </td>
                             </tr>
                         </tbody>
                     </table>
@@ -265,7 +317,7 @@ async function remove() {
                         :key="key"
                     >
                         <span>{{ label(key) }}</span><strong
-                            >{{ record[key] }} {{ record.details?.currency || '' }}</strong
+                            >{{ displayDecimal(record[key]) }} {{ record.details?.currency || '' }}</strong
                         >
                     </div>
                 </div>
@@ -285,7 +337,20 @@ async function remove() {
                     </li>
                 </ul>
             </section>
-            <PurchaseOrderRelated v-if="resource === 'purchase-orders'" :record="record" />
+            <section
+                v-if="resource === 'orders' && record.details?.sales_history?.some((entry: any) => entry.action === 'location_changed')"
+                class="panel detail-section"
+            >
+                <h2>Ship-from history</h2>
+                <p
+                    v-for="(entry, index) in record.details.sales_history.filter((event: any) => event.action === 'location_changed')"
+                    :key="index"
+                >
+                    {{ display(entry.created_at, 'created_at') }} · {{ entry.actor || 'System' }} changed location
+                    #{{ entry.before_stock_location_id || '—' }} to #{{ entry.after_stock_location_id || '—' }}.
+                </p>
+            </section>
+            <PurchaseOrderRelated :key="record.edit_token" v-if="resource === 'purchase-orders'" :record="record" />
             <section v-if="historyType" class="panel detail-section">
                 <header class="section-header">
                     <h2>{{ label(historyType) }}</h2>
@@ -299,11 +364,11 @@ async function remove() {
                         >{{ row.name || row.number || `#${row.id || row.purchase_order_id}` }}</NuxtLink><InventoryBadge
                         v-if="row.status"
                         :value="row.status"
-                    /><span>{{ row.price || row.total || row.currency || '' }}</span>
+                    /><span>{{ displayDecimal(row.price || row.total || row.currency || '') }}</span>
                     <ul v-if="resource === 'suppliers'">
                         <li v-for="(line, index) in row.items" :key="index">
-                            Product #{{ line.product_id }} · {{ line.unit_cost }} {{ row.currency }} ·
-                            {{ line.received_quantity }} received
+                            Product {{ line.sku || `#${line.product_id}` }} · {{ displayDecimal(line.unit_cost) }}
+                            {{ row.currency }} · {{ line.received_quantity }} received
                         </li>
                     </ul>
                 </div>
@@ -336,8 +401,13 @@ async function remove() {
                 </div>
                 <p v-if="error" class="error" role="alert">{{ error }}</p>
             </section>
+            <PurchaseOrderReceiptDialog
+                v-if="resource === 'purchase-orders' && action === 'receive'"
+                :purchase-order-id="record.id"
+                @close="action = ''"
+                @saved="saved" />
             <InventoryAction
-                v-if="action"
+                v-else-if="action"
                 :resource="resource"
                 :record="record"
                 :action="action"

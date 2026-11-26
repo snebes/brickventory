@@ -44,6 +44,22 @@ class Movement
     #[ORM\JoinColumn(nullable: false, onDelete: 'RESTRICT')]
     public ?Location $location = null;
 
+    #[ORM\ManyToOne(targetEntity: ItemReceipt::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    public ?ItemReceipt $itemReceipt = null;
+
+    #[ORM\ManyToOne(targetEntity: ItemReceiptLine::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    public ?ItemReceiptLine $itemReceiptLine = null;
+
+    #[ORM\ManyToOne(targetEntity: SalesOrderLine::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    public ?SalesOrderLine $salesOrderLine = null;
+
+    #[ORM\ManyToOne(targetEntity: ItemFulfillmentLine::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    public ?ItemFulfillmentLine $itemFulfillmentLine = null;
+
     #[ORM\Column(type: 'json')]
     public array $details = [];
 
@@ -53,5 +69,16 @@ class Movement
     public function __construct()
     {
         $this->createdAt = new \DateTimeImmutable();
+    }
+    private ?int $receiptLineKey = null;
+
+    public function setReceiptLineKey(int $key): void
+    {
+        $this->receiptLineKey = $key;
+    }
+
+    public function getReceiptLineKey(): ?int
+    {
+        return $this->receiptLineKey;
     }
 }

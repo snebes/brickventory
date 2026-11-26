@@ -7,27 +7,20 @@ const api = useInventoryApi(),
     error = ref(''),
     busy = ref(false)
 const quantities = reactive<Record<number, number>>({}),
-    serials = reactive<Record<number, string>>({}),
     notes = reactive<Record<number, string>>({})
 for (const line of props.record.items || []) {
     quantities[line.id!] = line.quantity
-    serials[line.id!] = (line.serials || []).join('\n')
 }
 async function perform(id: number, review = false) {
     busy.value = true
     error.value = ''
     try {
-        const values = (serials[id] || '')
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean)
         await api.request(`stock-audits/${props.record.id}/items/${id}/${review ? 'review' : 'count'}`, {
             method: 'POST',
             body: review
                 ? {}
                 : {
                       quantity: Number(quantities[id]),
-                      ...(values.length ? { serials: values } : {}),
                       notes: notes[id] || '',
                   },
         })
@@ -58,7 +51,6 @@ async function perform(id: number, review = false) {
                             type="number"
                             min="0"
                             max="1000000000" /></label
-                    ><label>Counted serials (one per line)<textarea v-model="serials[line.id!]" /></label
                     ><label>Count note<input v-model="notes[line.id!]" maxlength="4000" /></label>
                 </div>
                 <button :disabled="busy">Record count for line {{ line.id }}</button

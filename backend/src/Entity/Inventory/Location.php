@@ -32,11 +32,25 @@ class Location
     #[ORM\JoinColumn(onDelete: 'RESTRICT')]
     public ?Location $parent = null;
 
+    #[ORM\Column(options: ['default' => true])]
+    public bool $isActive = true;
+
     #[ORM\Column(type: 'json')]
     public array $details = [];
 
     #[ORM\Column]
     public \DateTimeImmutable $createdAt;
+
+    public function isSelectable(): bool
+    {
+        for ($bin = $this; $bin; $bin = $bin->parent) {
+            if (!$bin->isActive || ($bin->warehouse && !$bin->warehouse->isActive)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     public function __construct()
     {

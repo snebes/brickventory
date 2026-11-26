@@ -1,17 +1,8 @@
 <script setup lang="ts">
-// SPDX-License-Identifier: AGPL-3.0-only; adapted from Inventoros Dashboard.vue.
 import { errorMessage, display } from '~/utils/inventory'
-import {
-    dashboardWidgets,
-    money,
-    reorderLink,
-    type Dashboard,
-    type DashboardProduct,
-    type DashboardWidget,
-} from '~/shared/dashboard'
+import { dashboardWidgets, money, reorderLink, type Dashboard, type DashboardWidget } from '~/shared/dashboard'
 import InventoryBadge from '~/components/inventory/InventoryBadge.vue'
-import StockPosition from '~/components/dashboard/StockPosition.vue'
-import StockReview from '~/components/dashboard/StockReview.vue'
+import BackorderedInventory from '~/components/dashboard/BackorderedInventory.vue'
 const api = useInventoryApi()
 const {
     data: response,
@@ -27,8 +18,7 @@ const preferences = useCookie<Partial<Record<DashboardWidget, boolean>>>('brickv
 })
 const draft = ref<Partial<Record<DashboardWidget, boolean>>>({})
 const visible = (key: DashboardWidget) => preferences.value?.[key] !== false
-const customize = ref<HTMLDialogElement>(),
-    review = ref<DashboardProduct>()
+const customize = ref<HTMLDialogElement>()
 function openCustomize() {
     draft.value = Object.fromEntries(Object.keys(dashboardWidgets).map((key) => [key, visible(key as DashboardWidget)]))
     customize.value?.showModal()
@@ -93,7 +83,6 @@ useHead({ title: 'Dashboard · Brickventory' })
     <div class="inventory-dashboard">
         <header class="page-header">
             <div>
-                <p class="eyebrow">Workspace overview</p>
                 <h1>Dashboard</h1>
                 <p>Your inventory, sales and purchasing at a glance.</p>
             </div>
@@ -162,48 +151,94 @@ useHead({ title: 'Dashboard · Brickventory' })
                     ></NuxtLink
                 >
             </section>
-            <section
-                v-if="visible('low_stock_alerts')"
-                class="panel dashboard-replenishment"
-                aria-labelledby="replenishment-title"
+            <div
+                v-if="visible('stock_movements') || visible('stock_by_category')"
+                class="dashboard-grid dashboard-insights"
             >
-                <header class="section-header">
-                    <div class="actions">
-                        <h2 id="replenishment-title">Replenishment</h2>
-                        <span v-if="data.stats.lowStockProducts" class="badge pending"
-                            >{{ data.stats.lowStockProducts }} low stock</span
-                        >
-                    </div>
-                    <NuxtLink to="/products?low_stock=true">View inventory →</NuxtLink>
-                </header>
-                <div v-if="!data.lowStockProducts.length" class="empty-state">
-                    <h3>
-                        {{
-                            data.stats.totalProducts === 0
-                                ? 'No products yet'
-                                : 'All products are above their minimum stock level'
-                        }}
-                    </h3>
-                    <NuxtLink v-if="data.stats.totalProducts === 0" class="button" to="/products/new"
-                        >Add your first product</NuxtLink
+                <section v-if="visible('stock_movements')" class="panel dashboard-movements">
+                    <header class="section-header">
+                        <h2>Stock movements</h2>
+                        <NuxtLink to="/stock-movements">View ledger →</NuxtLink>
+                    </header>
+                    <p>Last 7 days · units in and out</p>
+                    <div
+                        class="dashboard-movement-chart"
+                        role="img"
+                        aria-label="Inbound and outbound stock units for the last seven days"
                     >
-                </div>
-                <div v-else class="dashboard-stock-list">
-                    <article v-for="product in data.lowStockProducts" :key="product.id" class="dashboard-stock-card">
-                        <p class="eyebrow">{{ product.sku }}</p>
-                        <NuxtLink :to="`/products/${product.id}`" class="dashboard-product-name">{{
-                            product.name
-                        }}</NuxtLink>
-                        <p>{{ product.category || 'Uncategorized' }}</p>
-                        <StockPosition :product="product" /><button
-                            :aria-label="`Review stock: ${product.name}`"
-                            @click="review = data!.reorderSuggestions.find((row) => row.id === product.id) || product"
+                        <div
+                            v-for="day in data.stockMovements"
+                            :key="day.date"
+                            class="dashboard-day"
+                            :aria-label="`${day.date}: ${day.inbound} inbound, ${day.outbound} outbound`"
                         >
-                            Review stock →
-                        </button>
-                    </article>
-                </div>
-            </section>
+                            <div class="dashboard-day-bars">
+                                <span
+                                    class="dashboard-bar-in"
+                                    :style="{ height: `${(day.inbound / movementScale) * 100}%` }"
+                                    :title="`${day.inbound} inbound`"
+                                /><span
+                                    class="dashboard-bar-out"
+                                    :style="{ height: `${(day.outbound / movementScale) * 100}%` }"
+                                    :title="`${day.outbound} outbound`"
+                                />
+                            </div>
+                            <small>{{ day.date.slice(5) }}</small>
+                        </div>
+                    </div>
+                    <div class="dashboard-chart-legend"><span>● Inbound</span><span>● Outbound</span></div>
+                    <details>
+                        <summary>View movement data</summary>
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Inbound</th>
+                                    <th>Outbound</th>
+                                    <th>Net</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="day in data.stockMovements" :key="day.date">
+                                    <td>{{ day.date }}</td>
+                                    <td>{{ day.inbound }}</td>
+                                    <td>{{ day.outbound }}</td>
+                                    <td>{{ day.total }}</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </details>
+                </section>
+                <section v-if="visible('stock_by_category')" class="panel">
+                    <header class="section-header">
+                        <h2>Stock by category</h2>
+                        <span class="muted">At selling price · {{ data.currency }}</span>
+                    </header>
+                    <div
+                        v-for="category in categories"
+                        :key="category.id ?? 'uncategorized'"
+                        class="dashboard-category"
+                    >
+                        <div>
+                            <NuxtLink :to="category.id ? `/products?category_id=${category.id}` : '/products'">{{
+                                category.name
+                            }}</NuxtLink><strong>{{ money(category.value, data.currency) }}</strong>
+                        </div>
+                        <div
+                            class="dashboard-category-track"
+                            role="img"
+                            :aria-label="`${categoryShare(category.value).toFixed(1)} percent of inventory value`"
+                        >
+                            <span :style="{ width: `${categoryShare(category.value)}%` }" />
+                        </div>
+                        <small>{{ category.count }} products · {{ categoryShare(category.value).toFixed(1) }}%</small>
+                    </div>
+                    <p v-if="!categories.length" class="dashboard-empty">
+                        Category values will appear when you add products.
+                    </p>
+                </section>
+            </div>
+            <BackorderedInventory v-if="visible('low_stock_alerts')" :initial="data.backorderedInventory" />
             <section
                 v-if="visible('revenue_chart')"
                 class="dashboard-finances"
@@ -287,88 +322,6 @@ useHead({ title: 'Dashboard · Brickventory' })
                         ><InventoryBadge :value="order.status" /><span>{{ money(order.total, order.currency) }}</span>
                     </div>
                     <p v-if="!data.recentPurchaseOrders.length" class="dashboard-empty">No purchase orders yet.</p>
-                </section>
-                <section v-if="visible('stock_by_category')" class="panel">
-                    <header class="section-header">
-                        <h2>Stock by category</h2>
-                        <span class="muted">At selling price · {{ data.currency }}</span>
-                    </header>
-                    <div
-                        v-for="category in categories"
-                        :key="category.id ?? 'uncategorized'"
-                        class="dashboard-category"
-                    >
-                        <div>
-                            <NuxtLink :to="category.id ? `/products?category_id=${category.id}` : '/products'">{{
-                                category.name
-                            }}</NuxtLink><strong>{{ money(category.value, data.currency) }}</strong>
-                        </div>
-                        <div
-                            class="dashboard-category-track"
-                            role="img"
-                            :aria-label="`${categoryShare(category.value).toFixed(1)} percent of inventory value`"
-                        >
-                            <span :style="{ width: `${categoryShare(category.value)}%` }" />
-                        </div>
-                        <small>{{ category.count }} products · {{ categoryShare(category.value).toFixed(1) }}%</small>
-                    </div>
-                    <p v-if="!categories.length" class="dashboard-empty">
-                        Category values will appear when you add products.
-                    </p>
-                </section>
-                <section v-if="visible('stock_movements')" class="panel">
-                    <header class="section-header">
-                        <h2>Stock movements</h2>
-                        <NuxtLink to="/stock-movements">View ledger →</NuxtLink>
-                    </header>
-                    <p>Last 7 days · units in and out</p>
-                    <div
-                        class="dashboard-movement-chart"
-                        role="img"
-                        aria-label="Inbound and outbound stock units for the last seven days"
-                    >
-                        <div
-                            v-for="day in data.stockMovements"
-                            :key="day.date"
-                            class="dashboard-day"
-                            :aria-label="`${day.date}: ${day.inbound} inbound, ${day.outbound} outbound`"
-                        >
-                            <div class="dashboard-day-bars">
-                                <span
-                                    class="dashboard-bar-in"
-                                    :style="{ height: `${(day.inbound / movementScale) * 100}%` }"
-                                    :title="`${day.inbound} inbound`"
-                                /><span
-                                    class="dashboard-bar-out"
-                                    :style="{ height: `${(day.outbound / movementScale) * 100}%` }"
-                                    :title="`${day.outbound} outbound`"
-                                />
-                            </div>
-                            <small>{{ day.date.slice(5) }}</small>
-                        </div>
-                    </div>
-                    <div class="dashboard-chart-legend"><span>● Inbound</span><span>● Outbound</span></div>
-                    <details>
-                        <summary>View movement data</summary>
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Date</th>
-                                    <th>Inbound</th>
-                                    <th>Outbound</th>
-                                    <th>Net</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr v-for="day in data.stockMovements" :key="day.date">
-                                    <td>{{ day.date }}</td>
-                                    <td>{{ day.inbound }}</td>
-                                    <td>{{ day.outbound }}</td>
-                                    <td>{{ day.total }}</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </details>
                 </section>
                 <section v-if="visible('reorder_suggestions')" class="panel">
                     <header class="section-header">
@@ -455,6 +408,5 @@ useHead({ title: 'Dashboard · Brickventory' })
                 </footer>
             </form>
         </dialog>
-        <StockReview v-if="review" :product="review" @close="review = undefined" />
     </div>
 </template>

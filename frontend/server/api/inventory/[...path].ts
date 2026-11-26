@@ -4,7 +4,7 @@ export default defineEventHandler(async (event) => {
     checkInventoryOrigin(event)
     setResponseHeader(event, 'Cache-Control', 'no-store')
     const session = await inventorySession(event)
-    if (!session.data.token) throw createError({ statusCode: 401, statusMessage: 'Sign in to continue.' })
+    if (!isAccountSessionToken(session.data.token)) throw createError({ statusCode: 401, statusMessage: 'Sign in to continue.' })
     const path = inventoryProxyPath(getRouterParam(event, 'path') || '')
     if (!path) throw createError({ statusCode: 400, statusMessage: 'Invalid inventory path.' })
     const config = useRuntimeConfig(event)

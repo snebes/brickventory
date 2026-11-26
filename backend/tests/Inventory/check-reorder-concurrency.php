@@ -26,7 +26,8 @@ if (($argv[1] ?? '') === 'worker') {
     fflush(STDOUT);
     fgets(STDIN);
     try {
-        $result = $replenishment->createDrafts($requestId, [$product]);
+        $row = $connection->fetchAssociative('SELECT supplier_id, currency FROM inv_product_supplier WHERE product_id = ? AND is_primary = 1', [$product]);
+        $result = $replenishment->createDrafts($requestId, [$product], [], [$row['supplier_id'].':'.$row['currency'] => 'RACE-'.$requestId]);
         echo 'CREATED:'.$result['purchase_orders'][0]['id']."\n";
     } catch (Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException) {
         echo "NO_LONGER_DUE\n";
@@ -60,7 +61,7 @@ foreach (['same-request-id', 'different-request-ids'] as $mode) {
         fclose($pipes[1]);
         fclose($pipes[2]);
         if (0 !== proc_close($process)) {
-            throw new RuntimeException($error);
+            throw new RuntimeException($error.' '.json_encode($results));
         }
     }
     $count = (int) $connection->fetchOne("SELECT COUNT(*) FROM inv_document WHERE kind = 'purchase-orders' AND supplier_id = ?", [$supplier->id]);

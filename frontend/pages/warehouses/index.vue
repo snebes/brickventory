@@ -1,4 +1,3 @@
 <script setup lang="ts">
-import InventoryList from '~/components/inventory/InventoryList.vue'
+await navigateTo('/locations', { redirectCode: 301 })
 </script>
-<template><InventoryList resource="warehouses" /></template>

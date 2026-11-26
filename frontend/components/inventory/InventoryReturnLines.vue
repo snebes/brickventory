@@ -27,9 +27,7 @@ watch(
                     (result.data.items || []).map((line) => ({
                         id: line.id,
                         quantity: 0,
-                        receiving_location_id: '',
-                        batch: line.batch || '',
-                        serialText: '',
+                        receiving_stock_location_id: '',
                     })),
                 )
             }
@@ -77,19 +75,14 @@ function change(index: number, key: string, value: any) {
                     <label :for="`return-location-${index}`">Receive into</label
                     ><InventorySelect
                         :id="`return-location-${index}`"
-                        resource="locations"
-                        :model-value="line.receiving_location_id"
+                        resource="locations" :filters="{ selectable: true }"
+                        :model-value="line.receiving_stock_location_id"
                         :required="line.quantity > 0"
-                        @update:model-value="change(index, 'receiving_location_id', $event)"
+                        @update:model-value="change(index, 'receiving_stock_location_id', $event)"
                     />
                 </div>
                 <div class="field">
-                    <label :for="`return-serials-${index}`">Serials (one per line)</label
-                    ><textarea
-                        :id="`return-serials-${index}`"
-                        :value="line.serialText"
-                        @input="change(index, 'serialText', ($event.target as HTMLTextAreaElement).value)"
-                    />
+
                 </div>
             </div>
         </fieldset>

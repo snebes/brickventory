@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InventoryMoneyInput from './InventoryMoneyInput.vue'
 import PurchaseOrderItemSelect from './PurchaseOrderItemSelect.vue'
 import type { PurchaseOrderItem } from '~/shared/purchaseOrders'
 import {
@@ -9,7 +10,13 @@ import {
     type PurchaseOrderPasteValidation,
 } from '~/shared/purchaseOrderPaste'
 import { errorMessage } from '~/utils/inventory'
-const props = defineProps<{ supplierId?: number | string; currency?: string; availableSlots: number }>()
+const props = withDefaults(
+    defineProps<{ supplierId?: number | string; currency?: string; resource?: 'purchase-orders' | 'orders' }>(),
+    { resource: 'purchase-orders' },
+)
+const salesOrder = computed(() => props.resource === 'orders'),
+    rateLabel = computed(() => (salesOrder.value ? 'Unit price' : 'Rate')),
+    orderLabel = computed(() => (salesOrder.value ? 'sales order' : 'purchase order'))
 const emit = defineEmits<{ close: []; append: [PurchaseOrderPasteResult[]] }>()
 const api = useInventoryApi()
 const dialog = ref<HTMLDialogElement>(),
@@ -23,18 +30,12 @@ const stage = ref<'paste' | 'review'>('paste'),
     appending = ref(false),
     error = ref('')
 let generation = 0
-const capacityError = computed(() =>
-    rows.value.length > props.availableSlots
-        ? `This purchase order has room for ${props.availableSlots} more lines. Remove ${rows.value.length - props.availableSlots} pasted rows to continue.`
-        : '',
-)
 const canAppend = computed(
     () =>
         !busy.value &&
         !appending.value &&
         !dirty.value &&
         rows.value.length > 0 &&
-        !capacityError.value &&
         results.value.length === rows.value.length &&
         results.value.every((row) => row.valid),
 )
@@ -57,7 +58,7 @@ function remove(index: number) {
     invalidate()
 }
 function back() {
-    source.value = purchaseOrderPasteText(rows.value)
+    source.value = purchaseOrderPasteText(rows.value, rateLabel.value)
     invalidate()
     stage.value = 'paste'
     nextTick(() => sourceInput.value?.focus())
@@ -65,17 +66,18 @@ function back() {
 async function validate() {
     const current = ++generation
     error.value = ''
+    dirty.value = true
+    results.value = []
     try {
         if (stage.value === 'paste') {
-            rows.value = parsePurchaseOrderPaste(source.value)
+            rows.value = parsePurchaseOrderPaste(source.value, rateLabel.value)
             results.value = []
             dirty.value = true
             stage.value = 'review'
         }
         if (!rows.value.length) throw new Error('Keep at least one row to append.')
-        if (capacityError.value) return
         busy.value = true
-        const result = await api.request<PurchaseOrderPasteValidation>('purchase-orders/items/validate', {
+        const result = await api.request<PurchaseOrderPasteValidation>(`${props.resource}/items/validate`, {
             method: 'POST',
             body: {
                 rows: rows.value.map(({ item, quantity, rate, product_id }) => ({
@@ -84,7 +86,7 @@ async function validate() {
                     rate,
                     ...(product_id ? { product_id } : {}),
                 })),
-                supplier_id: props.supplierId || undefined,
+                supplier_id: !salesOrder.value ? props.supplierId || undefined : undefined,
                 currency: /^[A-Z]{3}$/.test(props.currency || '') ? props.currency : undefined,
             },
         })
@@ -96,6 +98,7 @@ async function validate() {
         }))
         dirty.value = false
         await nextTick()
+        if (current !== generation) return
         const first = result.data.findIndex((row) => !row.valid)
         if (first >= 0) {
             const field = result.data[first]!.errors.item
@@ -106,7 +109,7 @@ async function validate() {
             document.getElementById(`paste-${field}-${first}`)?.focus()
         }
     } catch (cause) {
-        error.value = errorMessage(cause)
+        if (current === generation) error.value = errorMessage(cause)
     } finally {
         if (current === generation) busy.value = false
     }
@@ -121,7 +124,7 @@ function close() {
     dialog.value?.close()
     emit('close')
 }
-watch(() => [props.supplierId, props.currency, props.availableSlots], invalidate)
+watch(() => [props.supplierId, props.currency], invalidate)
 onMounted(async () => {
     await nextTick()
     dialog.value?.showModal()
@@ -141,22 +144,28 @@ onBeforeUnmount(() => {
                 aria-labelledby="po-paste-title"
                 @cancel.prevent="close"
             >
-                <form @submit.prevent="validate">
+                <form :aria-busy="busy" @submit.prevent="validate">
                     <header class="section-header">
                         <div>
-                            <p class="eyebrow">Purchase order</p>
+                            <p class="eyebrow">{{ salesOrder ? 'Sales order' : 'Purchase order' }}</p>
                             <h2 id="po-paste-title">{{ stage === 'paste' ? 'Paste items' : 'Review pasted items' }}</h2>
                         </div>
                         <button type="button" aria-label="Close pasted items" @click="close">×</button>
                     </header>
                     <template v-if="stage === 'paste'">
                         <p>
-                            Copy three columns from Excel or paste CSV: <strong>Item, Quantity, Rate</strong>. Item can
-                            be the product SKU or the selected vendor’s SKU. An Item, Quantity, Rate header is optional.
+                            Copy three columns from Excel or paste CSV: <strong>Item, Quantity, {{ rateLabel }}</strong
+                            >.
+                            {{
+                                salesOrder
+                                    ? 'Item can be the product SKU or exact name.'
+                                    : 'Item can be the product SKU or the selected vendor’s SKU.'
+                            }}
+                            An Item, Quantity, {{ rateLabel }} header is optional.
                         </p>
                         <p class="muted">
-                            Pasted rates are used as entered. You can append up to {{ availableSlots }} more lines.
-                            Existing lines stay unchanged.
+                            {{ salesOrder ? 'Unit prices' : 'Rates' }} accept up to 10 decimals, round to 4, and display
+                            2. Existing lines stay unchanged.
                         </p>
                         <label for="po-paste-source">Items from Excel or CSV</label>
                         <textarea
@@ -165,16 +174,16 @@ onBeforeUnmount(() => {
                             v-model="source"
                             rows="10"
                             :disabled="busy"
-                            placeholder="Item&#9;Quantity&#9;Rate&#10;BRICK-RED&#9;10&#9;0.75"
+                            :placeholder="`Item\tQuantity\t${rateLabel}\nBRICK-RED\t10\t0.75`"
                             spellcheck="false"
                         />
                     </template>
                     <template v-else>
                         <p>
                             Check the matched items, quantities and rates. Correct or remove any row, then validate
-                            again before appending. Each row becomes a separate PO line.
+                            again before appending. Each row becomes a separate {{ orderLabel }} line.
                         </p>
-                        <p v-if="!supplierId" class="muted">
+                        <p v-if="!salesOrder && !supplierId" class="muted">
                             No vendor is selected. Use product SKUs; matching vendor SKUs requires a vendor on the
                             purchase order.
                         </p>
@@ -185,7 +194,7 @@ onBeforeUnmount(() => {
                                         <th>Source row</th>
                                         <th>Item</th>
                                         <th>Quantity</th>
-                                        <th>Rate</th>
+                                        <th>{{ rateLabel }}</th>
                                         <th>Matched item</th>
                                         <th>Validation</th>
                                         <th><span class="sr-only">Actions</span></th>
@@ -206,10 +215,15 @@ onBeforeUnmount(() => {
                                                 :id="`paste-item-${index}`"
                                                 :model-value="row.product_id || ''"
                                                 :sku="row.item"
+                                                :lookup-path="`${resource}/items`"
                                                 :supplier-id="supplierId"
                                                 :currency="currency"
                                                 :disabled="busy"
                                                 :popup-target="dialog"
+                                                :invalid="!!results[index]?.errors.item"
+                                                :describedby="
+                                                    results[index]?.errors.item ? `paste-errors-${index}` : undefined
+                                                "
                                                 @query="change(index, { item: $event, product_id: undefined })"
                                                 @select="select(index, $event)"
                                             />
@@ -220,6 +234,12 @@ onBeforeUnmount(() => {
                                             >
                                             <input
                                                 :id="`paste-quantity-${index}`"
+                                                :aria-invalid="!!results[index]?.errors.quantity || undefined"
+                                                :aria-describedby="
+                                                    results[index]?.errors.quantity
+                                                        ? `paste-errors-${index}`
+                                                        : undefined
+                                                "
                                                 :value="row.quantity"
                                                 :disabled="busy"
                                                 inputmode="numeric"
@@ -233,31 +253,37 @@ onBeforeUnmount(() => {
                                         </td>
                                         <td>
                                             <label class="sr-only" :for="`paste-rate-${index}`"
-                                                >Rate in pasted row {{ row.sourceRow }}</label
+                                                >{{ rateLabel }} in pasted row {{ row.sourceRow }}</label
                                             >
-                                            <input
+                                            <InventoryMoneyInput
                                                 :id="`paste-rate-${index}`"
-                                                :value="row.rate"
+                                                :aria-invalid="!!results[index]?.errors.rate || undefined"
+                                                :aria-describedby="
+                                                    results[index]?.errors.rate ? `paste-errors-${index}` : undefined
+                                                "
+                                                :model-value="row.rate"
                                                 :disabled="busy"
                                                 inputmode="decimal"
                                                 maxlength="100"
-                                                @input="
-                                                    change(index, { rate: ($event.target as HTMLInputElement).value })
-                                                "
+                                                @update:model-value="change(index, { rate: $event })"
                                             />
                                         </td>
                                         <td>
                                             <template v-if="results[index]?.item"
                                                 ><strong>{{ results[index]!.item!.sku }}</strong
                                                 ><small>{{ results[index]!.item!.name }}</small
-                                                ><small
+                                                ><small v-if="!salesOrder"
                                                     >Vendor SKU: {{ results[index]!.item!.supplier_sku || '—' }}</small
                                                 ></template
                                             ><span v-else>—</span>
                                         </td>
                                         <td>
                                             <span v-if="results[index]?.valid">Ready</span>
-                                            <ul v-else-if="results[index]" class="po-paste-errors">
+                                            <ul
+                                                v-else-if="results[index]"
+                                                class="po-paste-errors"
+                                                :id="`paste-errors-${index}`"
+                                            >
                                                 <li v-for="(message, field) in results[index]!.errors" :key="field">
                                                     {{ message }}
                                                 </li>
@@ -283,10 +309,9 @@ onBeforeUnmount(() => {
                             All {{ rows.length }} rows are ready to append.
                         </p>
                         <p v-else role="status">
-                            Some rows need correction. Nothing has been added to the purchase order.
+                            Some rows need correction. Nothing has been added to the {{ orderLabel }}.
                         </p>
                     </template>
-                    <p v-if="capacityError && stage === 'review'" class="error" role="alert">{{ capacityError }}</p>
                     <p v-if="error" class="error" role="alert">{{ error }}</p>
                     <footer class="form-footer">
                         <button type="button" @click="close">Cancel</button>
@@ -295,7 +320,7 @@ onBeforeUnmount(() => {
                         </button>
                         <button
                             type="submit"
-                            :disabled="busy || (stage === 'review' && (!rows.length || !!capacityError))"
+                            :disabled="busy || (stage === 'review' && !rows.length)"
                             :class="{ primary: stage === 'paste' }"
                         >
                             {{ busy ? 'Validating…' : stage === 'paste' ? 'Validate items' : 'Validate corrections' }}

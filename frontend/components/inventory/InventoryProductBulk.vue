@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import InventoryMoneyInput from './InventoryMoneyInput.vue'
+import { displayDecimal } from '~/shared/decimal'
 import { errorMessage } from '~/utils/inventory'
 const props = defineProps<{ ids: number[] }>()
 const emit = defineEmits<{ saved: [] }>()
@@ -57,10 +59,10 @@ async function submit() {
                             <option value="fixed">Fixed amount</option>
                         </select></label
                     ><label
-                        >Adjustment value<input
+                        >Adjustment value<InventoryMoneyInput
+                            signed
                             v-model="value"
                             required
-                            pattern="-?\d+(\.\d{1,2})?"
                             placeholder="10 or -5.00" /></label
                 ></template>
                 <div v-if="action === 'category'">
@@ -73,7 +75,7 @@ async function submit() {
         <div v-if="confirm" class="detail-section" role="alert">
             <p>
                 Apply {{ action }} to {{ ids.length }} selected products<span v-if="action === 'price'">
-                    using {{ value }} {{ type }}</span
+                    using {{ displayDecimal(value) }} {{ type }}</span
                 >? All changes succeed together. Products with history cannot be deleted.
             </p>
             <button :disabled="busy" @click="submit">Confirm bulk {{ action }}</button

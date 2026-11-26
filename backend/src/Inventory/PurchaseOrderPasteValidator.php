@@ -8,23 +8,23 @@ use App\Dto\Inventory\PurchaseOrderPastePayload;
 
 final readonly class PurchaseOrderPasteValidator
 {
-    public function __construct(private PurchaseOrderItemLookup $lookup, private DocumentTotals $money)
+    public function __construct(private PurchaseOrderItemLookup $lookup, private DocumentTotals $money, private SalesOrderItemLookup $salesLookup)
     {
     }
 
-    public function validate(PurchaseOrderPastePayload $payload): array
+    public function validate(PurchaseOrderPastePayload $payload, bool $salesOrder = false): array
     {
         if (!array_is_list($payload->rows)) {
             throw new \Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException('Pasted rows must be a list.');
         }
-        $matches = $this->lookup->exactMatches(array_column($payload->rows, 'item'), $payload->supplier_id, $payload->currency, array_column($payload->rows, 'product_id'));
+        $matches = $salesOrder ? $this->salesLookup->exactMatches(array_column($payload->rows, 'item'), array_column($payload->rows, 'product_id')) : $this->lookup->exactMatches(array_column($payload->rows, 'item'), $payload->supplier_id, $payload->currency, array_column($payload->rows, 'product_id'));
         $data = [];
         foreach ($payload->rows as $row) {
             $errors = [];
             $match = $matches[mb_strtolower(trim($row['item']))] ?? null;
             $item = null;
             if (!$match) {
-                $errors['item'] = 'No active item matches this SKU or the selected vendor\'s SKU.';
+                $errors['item'] = $salesOrder ? 'No active item matches this SKU or exact name.' : 'No active item matches this SKU or the selected vendor\'s SKU.';
             } elseif (isset($row['product_id'])) {
                 $item = $match['selected'][$row['product_id']] ?? null;
                 if (!$item) {
@@ -41,11 +41,19 @@ final readonly class PurchaseOrderPasteValidator
                 $errors['quantity'] = 'Enter a whole-number quantity from 1 to 1000000000.';
             }
             $rate = trim($row['rate']);
-            $validRate = (bool) preg_match('/^\d{1,10}(?:\.\d{1,2})?$/D', $rate);
+            $validRate = (bool) preg_match('/^(?:\d{1,10}(?:\.\d{1,10})?|\.\d{1,10})$/D', $rate);
             if (!$validRate) {
-                $errors['rate'] = 'Enter a non-negative rate with at most two decimal places.';
+                $errors['rate'] = 'Enter a non-negative rate with at most 10 decimal places.';
             }
-            $data[] = ['valid' => !$errors, 'item' => $item, 'quantity' => $validQuantity ? (int) $quantity : null, 'rate' => $validRate ? $this->money->money($rate) : null, 'errors' => $errors];
+            $normalized = null;
+            if ($validRate) {
+                try {
+                    $normalized = $this->money->money($rate);
+                } catch (\Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException $error) {
+                    $errors['rate'] = $error->getMessage();
+                }
+            }
+            $data[] = ['valid' => !$errors, 'item' => $item, 'quantity' => $validQuantity ? (int) $quantity : null, 'rate' => $normalized, 'errors' => $errors];
         }
 
         return ['data' => $data, 'valid' => !array_filter($data, static fn ($row) => !$row['valid'])];

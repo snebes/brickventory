@@ -157,11 +157,6 @@ export const useApi = () => {
       method: 'POST',
       body: { recountQuantity, verifiedBy }
     }),
-    getCycleCountsDue: (locationId?: number) => {
-      const query = locationId ? `?locationId=${locationId}` : ''
-      return fetchAPI(`/api/cycle-counts/due${query}`)
-    },
-    
     // Locations
     getLocations: (params?: { type?: string; active?: boolean }) => {
       const queryParams = new URLSearchParams()

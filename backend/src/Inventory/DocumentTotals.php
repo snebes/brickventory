@@ -12,11 +12,7 @@ final class DocumentTotals
 {
     public function money(mixed $value): string
     {
-        if ((!is_string($value) && !is_int($value)) || !preg_match('/^\d{1,10}(?:\.\d{1,2})?$/D', (string) $value)) {
-            throw new UnprocessableEntityHttpException('Money must be a nonnegative decimal with at most two fractional digits.');
-        }
-
-        return (string) BigDecimal::of($value)->toScale(2);
+        return DecimalAmount::input($value);
     }
 
     public function discount(BigDecimal $base, array $data): BigDecimal
@@ -29,7 +25,7 @@ final class DocumentTotals
         if ('percent' === $type && $value->isGreaterThan(100)) {
             throw new UnprocessableEntityHttpException('Discount percentage cannot exceed 100.');
         }
-        $discount = 'percent' === $type ? $base->multipliedBy($value)->dividedBy(100, 2, RoundingMode::HalfUp) : $value;
+        $discount = 'percent' === $type ? $base->multipliedBy($value)->dividedBy(100, 4, RoundingMode::HalfUp) : $value;
         if ($discount->isGreaterThan($base)) {
             throw new UnprocessableEntityHttpException('Discount exceeds the amount.');
         }
@@ -51,7 +47,7 @@ final class DocumentTotals
         $discount = $lineDiscount->plus($this->discount($subtotal->minus($lineDiscount), $details));
         $shipping = BigDecimal::of($this->money($details['shipping'] ?? '0'));
 
-        return array_map(static fn (BigDecimal $amount) => (string) $amount->toScale(2), [
+        return array_map(static fn (BigDecimal $amount) => DecimalAmount::value($amount), [
             'subtotal' => $subtotal, 'discount' => $discount, 'tax' => $tax,
             'shipping' => $shipping, 'total' => $subtotal->minus($discount)->plus($tax)->plus($shipping),
         ]);

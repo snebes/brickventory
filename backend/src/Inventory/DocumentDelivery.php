@@ -29,16 +29,16 @@ final readonly class DocumentDelivery
     {
         $view = $this->inventory->view($document);
         $escape = static fn (mixed $value) => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $title = 'orders' === $document->kind ? 'Invoice' : 'Purchase order';
+        $title = 'orders' === $document->kind ? 'Sales order' : 'Purchase order';
         $contact = $document->customer?->name ?? $document->supplier?->name ?? $document->details['customer_name'] ?? '';
-        $html = '<html><head><meta charset="utf-8"><style>body{font-family:DejaVu Sans;font-size:11px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left}</style></head><body><h1>'.$title.'</h1><p>'.$escape($document->number).'</p><p>'.$escape($contact).'</p><table><tr><th>Product</th><th>Quantity</th><th>Unit price</th></tr>';
+        $html = '<html><head><meta charset="utf-8"><style>body{font-family:DejaVu Sans;font-size:11px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left}</style></head><body><h1>'.$title.'</h1><p>'.$escape($document->number).'</p><p>'.$escape($contact).'</p>'.('purchase-orders' === $document->kind ? '<p>Vendor #: '.$escape($document->vendorNumber).'</p>' : '').'<table><tr><th>Product</th><th>Quantity</th><th>Unit price</th></tr>';
         foreach ($document->items as $line) {
             $product = $this->inventory->getProduct($line['product_variant_id'] ?? $line['product_id']);
-            $html .= '<tr><td>'.$escape($product->sku.' '.$product->name).'</td><td>'.$line['quantity'].'</td><td>'.$escape($line['unit_price']).'</td></tr>';
+            $html .= '<tr><td>'.$escape($product->sku.' '.$product->name).'</td><td>'.$line['quantity'].'</td><td>'.$escape(DecimalAmount::display($line['unit_price'])).'</td></tr>';
         }
         $html .= '</table>';
         foreach (['subtotal', 'discount', 'tax', 'shipping', 'total'] as $field) {
-            $html .= '<p>'.$escape(ucfirst($field)).': '.$escape($view[$field]).' '.$escape($document->details['currency'] ?? '').'</p>';
+            $html .= '<p>'.$escape(ucfirst($field)).': '.$escape(DecimalAmount::display($view[$field])).' '.$escape($document->details['currency'] ?? '').'</p>';
         }
         $html .= '<p>'.$escape($document->details['notes'] ?? '').'</p></body></html>';
         $options = new Options(['isRemoteEnabled' => false, 'isPhpEnabled' => false, 'isJavascriptEnabled' => false]);
@@ -72,7 +72,7 @@ final readonly class DocumentDelivery
         if ('purchase-orders' !== $document->kind && !empty($document->details['approval_required']) && ($document->details['approval_status'] ?? '') !== 'approved') {
             throw new UnprocessableEntityHttpException('Document requires approval.');
         }
-        $email = (new Email())->from($this->sender)->to($recipient)->subject(('orders' === $document->kind ? 'Invoice ' : 'Purchase order ').$document->number)->cc(...$options->cc)->text($options->message ?: 'Please find the document attached.')->attach($this->pdf($document), $document->number.'.pdf', 'application/pdf');
+        $email = (new Email())->from($this->sender)->to($recipient)->subject(('orders' === $document->kind ? 'Sales order ' : 'Purchase order ').$document->number)->cc(...$options->cc)->text($options->message ?: 'Please find the document attached.')->attach($this->pdf($document), $document->number.'.pdf', 'application/pdf');
         if ('purchase-orders' === $document->kind) {
             $this->registry->getManager()->wrapInTransaction(function ($em) use ($document, $email, $recipient, $options) {
                 $em->refresh($document, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);

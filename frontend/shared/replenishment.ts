@@ -37,10 +37,24 @@ export interface ReplenishmentRow {
     blocked_reason: string | null
     fingerprint: string
 }
-export function draftRequest(rows: ReplenishmentRow[], requestId: string) {
+export function draftRequest(rows: ReplenishmentRow[], requestId: string, vendorNumbers: Record<string, string>) {
     if (!rows.length || rows.length > 100 || rows.some((row) => !row.can_create_draft))
         throw new Error('Select up to 100 eligible products.')
+    const numbers: Record<string, string> = {}
+    const used = new Set<string>()
+    for (const row of rows) {
+        const key = `${row.supplier_id}:${row.currency}`
+        if (numbers[key]) continue
+        const number = vendorNumbers[key]?.trim() || ''
+        if (!number || number.length > 255)
+            throw new Error('Enter a Vendor # for each purchase order (maximum 255 characters).')
+        const unique = `${row.supplier_id}:${number.toLowerCase()}`
+        if (used.has(unique)) throw new Error('Each purchase order for the same vendor needs a unique Vendor #.')
+        used.add(unique)
+        numbers[key] = number
+    }
     return {
+        vendor_numbers: numbers,
         request_id: requestId,
         product_ids: rows.map((row) => row.id),
         expected: Object.fromEntries(rows.map((row) => [row.id, row.fingerprint])),

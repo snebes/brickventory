@@ -1,6 +1,4 @@
 /*
- * Semantic design tokens adapted from Inventoros for the Brickventory palette.
- *
  * Two layers of CSS variables:
  *   1. Semantic tokens (--surface, --text, --border, --accent) used by every
  *      component. Swap between :root and .dark for theme.

@@ -4,12 +4,14 @@ import { display, label, errorMessage, referenceResource } from '~/utils/invento
 import InventoryBadge from './InventoryBadge.vue'
 import InventoryReference from './InventoryReference.vue'
 const props = defineProps<{ resource: string }>()
-const selected = ref<number[]>([])
+const selected = ref<number[]>([]),
+    navigating = ref(false)
 const warehouse = useCookie<string>('inventory-warehouse', { sameSite: 'lax' })
 const warehouseScoped = computed(() =>
-    ['products', 'locations', 'stock-balances', 'stock-movements', 'trace-balances'].includes(props.resource),
+    ['products', 'stock-balances', 'stock-movements'].includes(props.resource),
 )
-watch(warehouse, () => {
+watch(warehouse, (next, previous) => {
+    if ((next || 'all') === (previous || 'all')) return
     if (warehouseScoped.value) apply()
 })
 const config = inventoryResources[props.resource]!,
@@ -20,7 +22,8 @@ const page = ref(Math.max(1, Number(route.query.page) || 1)),
     status = ref(String(route.query.status || '')),
     active = ref(String(route.query.is_active || '')),
     lowStock = ref(route.query.low_stock === 'true')
-const sort = ref(String(route.query.sort_by || 'id')),
+const defaultSort = props.resource === 'orders' ? 'order_date' : 'id'
+const sort = ref(String(route.query.sort_by || defaultSort)),
     direction = ref(String(route.query.sort_dir || 'desc')),
     dateFrom = ref(String(route.query.date_from || '')),
     dateTo = ref(String(route.query.date_to || ''))
@@ -47,6 +50,8 @@ const {
 } = await useAsyncData(`list-${props.resource}`, () => api.list(props.resource, query.value), { watch: [query] })
 useHead({ title: `${config.title} · Brickventory` })
 async function apply(nextPage = 1) {
+    if (navigating.value) return
+    navigating.value = true
     page.value = nextPage
     query.value = {
         warehouse_id:
@@ -63,17 +68,32 @@ async function apply(nextPage = 1) {
         date_from: dateFrom.value || undefined,
         date_to: dateTo.value || undefined,
     }
-    await navigateTo(
-        {
-            path: route.path,
-            query: Object.fromEntries(
-                Object.entries(query.value)
-                    .filter(([, v]) => v !== undefined && v !== '')
-                    .map(([k, v]) => [k, String(v)]),
-            ),
-        },
-        { replace: true },
-    )
+    try {
+        await navigateTo(
+            {
+                path: route.path,
+                query: Object.fromEntries(
+                    Object.entries(query.value)
+                        .filter(([, v]) => v !== undefined && v !== '')
+                        .map(([k, v]) => [k, String(v)]),
+                ),
+            },
+            { replace: true },
+        )
+    } finally {
+        navigating.value = false
+    }
+}
+const sortable = (column: string) =>
+    props.resource === 'orders'
+        ? config.columns.includes(column)
+        : props.resource === 'products' && ['sku', 'name', 'stock'].includes(column)
+const columnLabel = (column: string) =>
+    props.resource === 'orders' && column === 'customer_id' ? 'Customer' : label(column)
+function sortBy(column: string) {
+    direction.value = sort.value === column && direction.value === 'asc' ? 'desc' : 'asc'
+    sort.value = column
+    apply()
 }
 async function bulkSaved() {
     selected.value = []
@@ -85,7 +105,7 @@ function clear() {
     status.value = ''
     active.value = ''
     lowStock.value = false
-    sort.value = 'id'
+    sort.value = defaultSort
     direction.value = 'desc'
     dateFrom.value = ''
     dateTo.value = ''
@@ -96,7 +116,6 @@ function clear() {
     <div>
         <header class="page-header">
             <div>
-                <p class="eyebrow">Workspace</p>
                 <h1>
                     {{ config.title }} <span v-if="data" class="record-count">{{ data.meta.total }}</span>
                 </h1>
@@ -134,14 +153,14 @@ function clear() {
                     </select></label
                 ><label v-if="resource === 'products'" class="inline-check"
                     ><input v-model="lowStock" type="checkbox" />Low stock</label
-                ><label
+                ><label v-if="!['products', 'orders'].includes(resource)"
                     >Sort by<select v-model="sort">
                         <option value="id">Newest record</option>
                         <option value="created_at">Created date</option>
                         <option v-if="config.fields.some((field) => field.key === 'name')" value="name">Name</option>
                         <option v-if="resource === 'products'" value="sku">SKU</option>
                     </select></label
-                ><label
+                ><label v-if="!['products', 'orders'].includes(resource)"
                     >Direction<select v-model="direction">
                         <option value="desc">Descending</option>
                         <option value="asc">Ascending</option>
@@ -165,7 +184,33 @@ function clear() {
                     <thead>
                         <tr>
                             <th v-if="resource === 'products'">Select</th>
-                            <th v-for="column in config.columns" :key="column" scope="col">{{ label(column) }}</th>
+                            <th
+                                v-for="column in config.columns"
+                                :key="column"
+                                scope="col"
+                                :aria-sort="
+                                    sortable(column)
+                                        ? query.sort_by === column
+                                            ? query.sort_dir === 'asc'
+                                                ? 'ascending'
+                                                : 'descending'
+                                            : 'none'
+                                        : undefined
+                                "
+                            >
+                                <button
+                                    v-if="sortable(column)"
+                                    type="button"
+                                    class="table-sort"
+                                    :disabled="navigating"
+                                    @click="sortBy(column)"
+                                >
+                                    {{ columnLabel(column) }}
+                                    <span aria-hidden="true">{{
+                                        query.sort_by === column ? (query.sort_dir === 'asc' ? '↑' : '↓') : '↕'
+                                    }}</span></button
+                                ><template v-else>{{ columnLabel(column) }}</template>
+                            </th>
                             <th scope="col"><span class="sr-only">View record</span></th>
                         </tr>
                     </thead>
@@ -182,7 +227,16 @@ function clear() {
                             <td v-for="(column, index) in config.columns" :key="column">
                                 <NuxtLink v-if="index === 0" class="record-link" :to="`/${resource}/${record.id}`">{{
                                     display(record[column], column)
-                                }}</NuxtLink><InventoryReference
+                                }}</NuxtLink><template v-else-if="resource === 'orders' && column === 'customer_id'"
+                                    ><NuxtLink v-if="record.customer_id" :to="`/customers/${record.customer_id}`">{{
+                                        record.customer_name ||
+                                        record.details?.customer_name ||
+                                        `#${record.customer_id}`
+                                    }}</NuxtLink
+                                    ><span v-else>{{
+                                        record.customer_name || record.details?.customer_name || '—'
+                                    }}</span></template
+                                ><InventoryReference
                                     v-else-if="referenceResource(resource, column) && record[column]"
                                     :resource="referenceResource(resource, column)!"
                                     :id="record[column]"
@@ -225,8 +279,12 @@ function clear() {
                     {{ Math.max(1, Math.ceil(data.meta.total / 25)) }}</span
                 >
                 <div class="actions">
-                    <button :disabled="page <= 1 || loading === 'pending'" @click="apply(page - 1)">← Previous</button
-                    ><button :disabled="page * 25 >= data.meta.total || loading === 'pending'" @click="apply(page + 1)">
+                    <button :disabled="page <= 1 || navigating || loading === 'pending'" @click="apply(page - 1)">
+                        ← Previous</button
+                    ><button
+                        :disabled="page * 25 >= data.meta.total || navigating || loading === 'pending'"
+                        @click="apply(page + 1)"
+                    >
                         Next →
                     </button>
                 </div>
