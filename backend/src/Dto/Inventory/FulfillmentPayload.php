@@ -17,11 +17,8 @@ final readonly class FulfillmentPayload
         ])])] public ?array $items = null,
         #[Assert\Choice(choices: ['picked', 'packed', 'shipped', 'voided'])] public ?string $status = null,
         #[Assert\Date] public ?string $fulfillment_date = null,
-        #[Assert\Length(max: 255)] public ?string $carrier = null,
+        #[Assert\PositiveOrZero] public ?int $carrier_id = null,
         #[Assert\Length(max: 255)] public ?string $tracking_number = null,
-        #[Assert\Length(max: 255)] public ?string $shipping_method = null,
-        #[Assert\Length(max: 255)] public ?string $reference = null,
-        #[Assert\Length(max: 4000)] public ?string $memo = null,
         #[Assert\All([new Assert\Collection(fields: [
             'tracking_number' => new Assert\Required([new Assert\Type('string'), new Assert\Length(max: 255)]),
             'description' => new Assert\Optional([new Assert\Type('string'), new Assert\Length(max: 255)]),

@@ -30,8 +30,8 @@ final readonly class DocumentDelivery
         $view = $this->inventory->view($document);
         $escape = static fn (mixed $value) => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $title = 'orders' === $document->kind ? 'Sales order' : 'Purchase order';
-        $contact = $document->customer?->name ?? $document->supplier?->name ?? $document->details['customer_name'] ?? '';
-        $html = '<html><head><meta charset="utf-8"><style>body{font-family:DejaVu Sans;font-size:11px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left}</style></head><body><h1>'.$title.'</h1><p>'.$escape($document->number).'</p><p>'.$escape($contact).'</p>'.('purchase-orders' === $document->kind ? '<p>Vendor #: '.$escape($document->vendorNumber).'</p>' : '').'<table><tr><th>Product</th><th>Quantity</th><th>Unit price</th></tr>';
+        $contact = 'orders' === $document->kind ? ($document->details['customer_name'] ?? '') : ($document->supplier?->name ?? '');
+        $html = '<html><head><meta charset="utf-8"><style>body{font-family:DejaVu Sans;font-size:11px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left}</style></head><body><h1>'.$title.'</h1><p>'.$escape($document->number).'</p>'.('orders' === $document->kind ? '<p>'.$escape($this->inventory->channelLabel($document)).'</p>' : '').'<p>'.$escape($contact).'</p>'.('orders' === $document->kind ? '<p>'.$escape($document->details['customer_address'] ?? '').'</p>' : '').('purchase-orders' === $document->kind ? '<p>Vendor #: '.$escape($document->vendorNumber).'</p>' : '').'<table><tr><th>Product</th><th>Quantity</th><th>Unit price</th></tr>';
         foreach ($document->items as $line) {
             $product = $this->inventory->getProduct($line['product_variant_id'] ?? $line['product_id']);
             $html .= '<tr><td>'.$escape($product->sku.' '.$product->name).'</td><td>'.$line['quantity'].'</td><td>'.$escape(DecimalAmount::display($line['unit_price'])).'</td></tr>';
@@ -62,7 +62,7 @@ final readonly class DocumentDelivery
 
     public function email(Document $document, DocumentEmailPayload $options = new DocumentEmailPayload()): void
     {
-        $recipient = $options->to ?? ('orders' === $document->kind ? ($document->details['customer_email'] ?? $document->customer?->email) : $document->supplier?->email);
+        $recipient = $options->to ?? ('orders' === $document->kind ? ($document->details['customer_email'] ?? null) : $document->supplier?->email);
         if (!$recipient || !filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
             throw new UnprocessableEntityHttpException('Document contact must have a valid email.');
         }

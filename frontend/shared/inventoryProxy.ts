@@ -23,6 +23,7 @@ export function inventoryProxyPath(raw: string): string | null {
     if (/^products\/\d+\/variants$/.test(raw)) return null
     if (/^(?:account(?:\/password)?|admin\/users)$/.test(raw)) return raw
     if (/^dashboard(?:\/backorders(?:\/export)?)?$/.test(raw)) return raw
+    if (/^carriers(?:\/\d+)?$/.test(raw)) return raw
     if (/^vendors(?:\/\d+)?$/.test(raw)) return raw
     if (/^product-imports(?:\/[a-f0-9-]{36}(?:\/(?:cancel|resume|errors))?)?$/i.test(raw)) return raw
     if (/^locations(?:\/\d+)?$/.test(raw)) return raw.replace(/^locations/, 'stock-locations')

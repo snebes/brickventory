@@ -46,10 +46,9 @@ final readonly class SalesOrderWorkflow
             throw new UnprocessableEntityHttpException('Reopen the order before editing.');
         }
         if (!empty($order->details['shipments'])) {
-            foreach (['customer_id', 'customer_name', 'customer_address', 'customer_email', 'location_id', 'currency'] as $key) {
-                $before = 'customer_id' === $key ? $order->customer?->id : ($order->details[$key] ?? '');
-                if (array_key_exists($key, $data) && $data[$key] !== $before) {
-                    throw new UnprocessableEntityHttpException('Customer, currency and ship-from bin cannot change after fulfillment records exist.');
+            foreach (['customer_name', 'customer_address', 'customer_email', 'location_id', 'currency'] as $key) {
+                if (array_key_exists($key, $data) && $data[$key] !== ($order->details[$key] ?? '')) {
+                    throw new UnprocessableEntityHttpException('Customer details, currency and ship-from bin cannot change after fulfillment records exist.');
                 }
             }
         }
@@ -114,13 +113,19 @@ final readonly class SalesOrderWorkflow
                     if ($credit > $keepCredit) {
                         $this->restoreLegacy($order, $before, $credit - $keepCredit, $em);
                     }
-                    foreach (['shipped_quantity', 'returned_quantity', 'returned_serials', 'shipped_serials'] as $field) {
+                    foreach (['shipped_quantity', 'historical_restocked_quantity', 'shipped_serials'] as $field) {
                         if (isset($before[$field])) {
                             $line[$field] = $before[$field];
                         }
                     }
                 }
                 $line['legacy_unshipped_quantity'] = $before ? ($keepCredit ?? 0) : 0;
+            }
+            if ($before && $line['product_id'] === $before['product_id']) {
+                $line['released_quantity'] = min(
+                    $before['released_quantity'] ?? 0,
+                    max(0, $line['quantity'] - ($line['picked_quantity'] ?? 0) - ($line['legacy_unshipped_quantity'] ?? 0)),
+                );
             }
             $line['id'] = $id ?? $next++;
             if (null !== $id) {

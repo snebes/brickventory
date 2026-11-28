@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { formPayload, formValues, linePayload, workflowActions, canEdit } from '../../utils/inventory'
-import { inventoryResources } from '../../shared/inventory'
+import { formPayload, formValues, linePayload, workflowActions, canEdit, label } from '../../utils/inventory'
+import { inventoryResources, navigation } from '../../shared/inventory'
 
 describe('Symfony inventory form contracts', () => {
     it('preserves money strings and converts identifiers and booleans', () => {
@@ -41,6 +41,60 @@ describe('Symfony inventory form contracts', () => {
         expect(formPayload(fields, { supplier_id: 1, vendor_number: '00101-A', stock_location_id: 1 }).vendor_number).toBe(
             '00101-A',
         )
+    })
+    it('submits sales orders with a sales channel and order-level customer details only', () => {
+        const fields = inventoryResources.orders!.fields
+        const keys = fields.map((field) => field.key)
+        expect(keys).not.toContain('customer_id')
+        expect(keys.slice(0, 5)).toEqual([
+            'sales_channel_id',
+            'channel_order_number',
+            'customer_name',
+            'customer_email',
+            'customer_address',
+        ])
+        expect(fields.find((field) => field.key === 'sales_channel_id')).toMatchObject({
+            resource: 'sales-channels',
+            required: true,
+            selectable: true,
+        })
+        const values = {
+            ...formValues(fields),
+            sales_channel_id: '3',
+            channel_order_number: '114-0000001-0000001',
+            customer_name: 'Ada Buyer',
+            customer_email: 'ada@example.com',
+            customer_address: '1 Brick Lane',
+            stock_location_id: '2',
+        }
+        expect(formPayload(fields, values)).toMatchObject({
+            sales_channel_id: 3,
+            channel_order_number: '114-0000001-0000001',
+            customer_name: 'Ada Buyer',
+            customer_email: 'ada@example.com',
+            customer_address: '1 Brick Lane',
+        })
+        expect(formPayload(fields, { ...values, channel_order_number: '' })).not.toHaveProperty('channel_order_number')
+        expect(() => formPayload(fields, { ...values, sales_channel_id: '' })).toThrow('Sales channel is required')
+        expect(() => formPayload(fields, { ...values, customer_name: '' })).toThrow('Customer name is required')
+        expect(formValues(fields, { id: 1, sales_channel_id: 3, channel_order_number: 'EB-1' })).toMatchObject({
+            sales_channel_id: 3,
+            channel_order_number: 'EB-1',
+        })
+    })
+    it('manages sales channels as configurable name and active records', () => {
+        const channels = inventoryResources['sales-channels']!
+        expect(channels.fields.map((field) => field.key)).toEqual(['name', 'is_active'])
+        expect(formPayload(channels.fields, { name: 'BrickLink', is_active: false })).toEqual({
+            name: 'BrickLink',
+            is_active: false,
+        })
+        expect(navigation.find((group) => group.label === 'Sales')?.resources).toContain('sales-channels')
+        expect(inventoryResources.orders!.columns).toEqual(
+            expect.arrayContaining(['sales_channel', 'channel_order_number', 'customer_name']),
+        )
+        expect(label('channel_order_number')).toBe('Channel order #')
+        expect(label('sales_channel')).toBe('Sales channel')
     })
     it('rejects fractional quantities before submitting', () => {
         expect(() => linePayload('orders', [{ product_id: 1, quantity: 1.5, unit_price: '1.00' }])).toThrow(
@@ -120,6 +174,7 @@ describe('inventory proxy path restrictions', () => {
         const { inventoryProxyPath } = await import('../../shared/inventoryProxy')
         expect(inventoryProxyPath('locations')).toBe('stock-locations')
         expect(inventoryProxyPath('locations/4')).toBe('stock-locations/4')
+        expect(inventoryProxyPath('sales-channels/4')).toBe('sales-channels/4')
         expect(inventoryProxyPath('bins')).toBeNull()
         expect(inventoryProxyPath('products/1/attachments/2')).toBe('products/1/attachments/2')
         for (const path of [

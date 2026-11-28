@@ -101,14 +101,6 @@ final class InventoryController extends AbstractController
         return $this->json($this->inventory->supplierPrices($id, max(1, $request->query->getInt('page', 1)), min(100, max(1, $request->query->getInt('per_page', 15)))));
     }
 
-    #[Route('/customers/{id}/orders', methods: ['GET'], requirements: ['id' => '\\d+'])]
-    public function customerOrders(int $id, Request $request): JsonResponse
-    {
-        $this->inventory->get('customers', $id);
-
-        return $this->json($this->inventory->listing('orders', max(1, $request->query->getInt('page', 1)), min(100, max(1, $request->query->getInt('per_page', 15))), $request->query->get('status'), null, ['customer_id' => $id] + $request->query->all()));
-    }
-
     #[Route('/{resource}/{id}', methods: ['GET'], requirements: ['id' => '\d+'])]
     public function show(string $resource, int $id): JsonResponse
     {
@@ -150,7 +142,7 @@ final class InventoryController extends AbstractController
         return new JsonResponse(null, 204);
     }
 
-    #[Route('/{resource}/{id}/{action}', methods: ['POST'], requirements: ['resource' => 'orders|purchase-orders|stock-transfers|stock-audits|order-returns', 'id' => '\d+', 'action' => 'close|reopen|cancel|process|ship|deliver|send|receive|prepare|complete|pay|refund|return|submit|approve|reject|revert-shipment'])]
+    #[Route('/{resource}/{id}/{action}', methods: ['POST'], requirements: ['resource' => 'orders|purchase-orders|stock-transfers|stock-audits', 'id' => '\d+', 'action' => 'close|reopen|cancel|process|ship|deliver|send|receive|prepare|complete|pay|refund|submit|approve|reject|revert-shipment'])]
     public function action(string $resource, int $id, string $action, #[MapRequestPayload(acceptFormat: 'json', serializationContext: ['allow_extra_attributes' => false])] Payload $payload = new Payload()): JsonResponse
     {
         return $this->json(['data' => $this->inventory->view($this->inventory->action($resource, $id, $action, $payload->values()))]);

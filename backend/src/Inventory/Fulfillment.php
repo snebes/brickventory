@@ -50,7 +50,7 @@ final class Fulfillment
         if (null !== $shipmentId) {
             $shipment = $order->details['shipments'][$shipmentId - 1] ?? throw new NotFoundHttpException('Shipment not found.');
         }
-        $html = '<html><head><meta charset="utf-8"><style>body{font-family:DejaVu Sans;font-size:11px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left}</style></head><body><h1>'.(null === $shipment ? 'Pick list' : 'Packing slip').'</h1><p>'.$escape($order->number).'</p><p>'.$escape($order->customer?->name ?? $order->details['customer_name'] ?? '').'</p><p>'.$escape($order->details['customer_address'] ?? $order->customer?->details['shipping_address'] ?? '').'</p>';
+        $html = '<html><head><meta charset="utf-8"><style>body{font-family:DejaVu Sans;font-size:11px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left}</style></head><body><h1>'.(null === $shipment ? 'Pick list' : 'Packing slip').'</h1><p>'.$escape($order->number).'</p><p>'.$escape($this->inventory->channelLabel($order)).'</p><p>'.$escape($order->details['customer_name'] ?? '').'</p><p>'.$escape($order->details['customer_address'] ?? '').'</p>';
         if ($shipment) {
             $html .= '<p>'.$escape($shipment['carrier']).' '.$escape($shipment['tracking_number']).'</p>';
         }

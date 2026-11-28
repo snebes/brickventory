@@ -28,7 +28,6 @@ const entries = ref(
     })),
 )
 const isReceipt = computed(() => props.action === 'receive' && props.resource === 'purchase-orders')
-const isReturn = computed(() => props.action === 'return')
 const isShipment = computed(() => props.action === 'ship' && props.resource === 'orders')
 const isMail = computed(() => ['send', 'email', 'email-invoice'].includes(props.action))
 onMounted(() => dialog.value?.showModal())
@@ -57,7 +56,7 @@ async function submit() {
                     : {}),
                 ...(values.message ? { message: values.message } : {}),
             }
-        if (isReceipt.value || isReturn.value || isShipment.value) {
+        if (isReceipt.value || isShipment.value) {
             body.items = entries.value
                 .filter((line) => line.selectedQuantity > 0)
                 .map((line) => {
@@ -65,9 +64,9 @@ async function submit() {
                         id: line.id,
                         [isReceipt.value ? 'quantity_to_receive' : 'quantity']: Number(line.selectedQuantity),
                     }
-                    if (isReceipt.value || isReturn.value) {
+                    if (isReceipt.value) {
                         if (!line.location) throw new Error('Choose a receiving location for every selected line.')
-                        result[isReturn.value ? 'receiving_stock_location_id' : 'receiving_location_id'] = Number(line.location)
+                        result.receiving_location_id = Number(line.location)
                     }
                     return result
                 })
@@ -89,11 +88,7 @@ function maximum(line: any) {
     if (isReceipt.value && line.closed) return 0
     return isReceipt.value
         ? line.quantity - (line.received_quantity || 0)
-        : isShipment.value
-          ? line.quantity - (line.shipped_quantity || 0)
-          : (line.shipped_quantity ??
-                (['shipped', 'delivered'].includes(props.record.status || '') ? line.quantity : 0)) -
-            (line.returned_quantity || 0)
+        : line.quantity - (line.shipped_quantity || 0)
 }
 </script>
 <template>
@@ -103,7 +98,7 @@ function maximum(line: any) {
                 <h2 id="action-title">{{ label(action) }} {{ record.number || `#${record.id}` }}</h2>
                 <button type="button" aria-label="Close dialog" :disabled="busy" @click="emit('close')">×</button>
             </header>
-            <p v-if="!isReceipt && !isReturn && !isShipment && !isMail && !['pay', 'refund'].includes(action)">
+            <p v-if="!isReceipt && !isShipment && !isMail && !['pay', 'refund'].includes(action)">
                 Confirm this action for {{ record.number || `record #${record.id}` }}.
             </p>
             <div v-if="['pay', 'refund'].includes(action)" class="form-grid">
@@ -124,7 +119,7 @@ function maximum(line: any) {
                 <label>Tracking number<input v-model="values.tracking_number" /></label
                 ><label>Carrier<input v-model="values.carrier" /></label>
             </div>
-            <template v-if="isReceipt || isReturn || isShipment"
+            <template v-if="isReceipt || isShipment"
                 ><p>Enter quantities for selected lines. Leave other quantities at zero.</p>
                 <fieldset v-for="line in entries" :key="line.id" class="line-card" :disabled="busy">
                     <legend>Line {{ line.id }} · Product #{{ line.product_id }}</legend>
@@ -143,7 +138,7 @@ function maximum(line: any) {
                             ><InventorySelect
                                 :id="`receive-${line.id}`"
                                 v-model="line.location"
-                                :resource="isReturn ? 'locations' : 'stock-posting'"
+                                resource="stock-posting"
                                 :required="line.selectedQuantity > 0"
                             />
                         </div>

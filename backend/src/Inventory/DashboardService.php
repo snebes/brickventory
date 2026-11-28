@@ -126,7 +126,7 @@ final readonly class DashboardService
                 ++$stats['pendingOrders'];
             }
             if (count($orders) < 5) {
-                $orders[] = $summary + ['customer' => $details['customer_name'] ?? $document['customer_name'] ?? 'Customer'];
+                $orders[] = $summary + ['customer' => $details['customer_name'] ?? 'Customer'];
             }
             if ('cancelled' === $document['status']) {
                 continue;
@@ -196,7 +196,7 @@ final readonly class DashboardService
             }
             $selectSales = $sales ? ", so.total AS so_total, so.currency_code AS so_currency, so.order_date AS so_date, so.customer_name AS so_customer, (SELECT COALESCE(SUM(CASE WHEN pay.type='pay' THEN pay.amount ELSE -pay.amount END),0) FROM inv_sales_order_payment pay WHERE pay.sales_order_id=d.id) AS so_paid" : '';
             $jsonKinds = "('purchase-orders')";
-            $rows = $db->fetchAllAssociative('SELECT d.id,d.kind,d.number,d.status,d.created_at,CASE WHEN (d.kind IN '.$jsonKinds.' OR '.($sales ? 'so.document_id IS NOT NULL' : '1=0').") THEN '[]' ELSE d.items END AS items,CASE WHEN (d.kind IN ".$jsonKinds.' OR '.($sales ? 'so.document_id IS NOT NULL' : '1=0').") THEN '[]' ELSE d.details END AS details,h.total AS po_total,h.currency_code AS po_currency,h.order_date AS po_date,c.name AS customer_name,s.name AS supplier_name".$selectSales.' FROM inv_document d LEFT JOIN inv_purchase_order h ON h.document_id=d.id LEFT JOIN inv_customer c ON c.id=d.customer_id LEFT JOIN inv_supplier s ON s.id=h.vendor_id'.($sales ? ' LEFT JOIN inv_sales_order so ON so.document_id=d.id' : '').$where.' ORDER BY d.created_at DESC,d.id DESC LIMIT 100', $params);
+            $rows = $db->fetchAllAssociative('SELECT d.id,d.kind,d.number,d.status,d.created_at,CASE WHEN (d.kind IN '.$jsonKinds.' OR '.($sales ? 'so.document_id IS NOT NULL' : '1=0').") THEN '[]' ELSE d.items END AS items,CASE WHEN (d.kind IN ".$jsonKinds.' OR '.($sales ? 'so.document_id IS NOT NULL' : '1=0').") THEN '[]' ELSE d.details END AS details,h.total AS po_total,h.currency_code AS po_currency,h.order_date AS po_date,s.name AS supplier_name".$selectSales.' FROM inv_document d LEFT JOIN inv_purchase_order h ON h.document_id=d.id LEFT JOIN inv_supplier s ON s.id=h.vendor_id'.($sales ? ' LEFT JOIN inv_sales_order so ON so.document_id=d.id' : '').$where.' ORDER BY d.created_at DESC,d.id DESC LIMIT 100', $params);
             foreach ($rows as $row) {
                 yield $row;
             }

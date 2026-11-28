@@ -9,12 +9,14 @@ namespace App\Inventory;
 
 use App\Entity\Inventory\Balance;
 use App\Entity\Inventory\Category;
-use App\Entity\Inventory\Customer;
 use App\Entity\Inventory\Document;
 use App\Entity\Inventory\ItemReceipt;
 use App\Entity\Inventory\Location;
 use App\Entity\Inventory\Movement;
 use App\Entity\Inventory\Product;
+use App\Entity\Inventory\SalesChannel;
+use App\Entity\Inventory\Carrier;
+use App\Entity\Inventory\SalesOrder;
 use App\Entity\Inventory\Supplier;
 use App\Entity\Inventory\Warehouse;
 use Doctrine\DBAL\Exception\RetryableException;
@@ -26,7 +28,7 @@ use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 final class InventoryService
 {
-    private const RESOURCES = ['categories' => Category::class, 'warehouses' => Warehouse::class, 'stock-locations' => Warehouse::class, 'products' => Product::class, 'customers' => Customer::class, 'suppliers' => Supplier::class, 'locations' => Location::class, 'orders' => Document::class, 'purchase-orders' => Document::class, 'stock-transfers' => Document::class, 'stock-audits' => Document::class, 'order-returns' => Document::class, 'stock-adjustments' => Movement::class, 'stock-movements' => Movement::class, 'stock-balances' => Balance::class];
+    private const RESOURCES = ['categories' => Category::class, 'warehouses' => Warehouse::class, 'stock-locations' => Warehouse::class, 'products' => Product::class, 'sales-channels' => SalesChannel::class, 'carriers' => Carrier::class, 'suppliers' => Supplier::class, 'locations' => Location::class, 'orders' => Document::class, 'purchase-orders' => Document::class, 'stock-transfers' => Document::class, 'stock-audits' => Document::class, 'stock-adjustments' => Movement::class, 'stock-movements' => Movement::class, 'stock-balances' => Balance::class];
 
     public function __construct(private EntityManagerInterface $em, private DocumentTotals $totals, private ManagerRegistry $registry, private InventoryStockLedger $ledger, private PurchaseOrderWarehouse $purchaseOrderWarehouse, private \App\Doctrine\PurchaseOrderStorage $purchaseOrderStorage, private \App\Doctrine\SalesOrderStorage $salesOrderStorage, private SalesOrderWorkflow $salesOrderWorkflow, private ItemFulfillments $itemFulfillments, private \Symfony\Bundle\SecurityBundle\Security $security)
     {
@@ -112,7 +114,7 @@ final class InventoryService
             $qb->join(\App\Entity\Inventory\PurchaseOrder::class, 'poHeader', 'WITH', 'poHeader.document = r');
         }
         if ('orders' === $resource) {
-            $qb->join(\App\Entity\Inventory\SalesOrder::class, 'soHeader', 'WITH', 'soHeader.document = r');
+            $qb->join(\App\Entity\Inventory\SalesOrder::class, 'soHeader', 'WITH', 'soHeader.document = r')->leftJoin('soHeader.salesChannel', 'soChannel');
         }
         foreach ($criteria as $field => $value) {
             if ('__not_null__' === $value) {
@@ -125,7 +127,7 @@ final class InventoryService
             }
             $qb->andWhere(is_array($value) ? 'r.'.$field.' IN (:'.$field.')' : 'r.'.$field.' = :'.$field)->setParameter($field, $value);
         }
-        if (isset($filters['is_active']) && in_array($class, [Product::class, Customer::class, Supplier::class], true)) {
+        if (isset($filters['is_active']) && in_array($class, [Product::class, Supplier::class, SalesChannel::class], true)) {
             $active = filter_var($filters['is_active'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
             if (null === $active) {
                 $this->invalid('Invalid is_active filter.');
@@ -158,7 +160,7 @@ final class InventoryService
             }
         }
         if (filter_var($filters['selectable'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
-            if (Warehouse::class === $class) {
+            if (Warehouse::class === $class || SalesChannel::class === $class) {
                 $qb->andWhere('r.isActive = true');
             } elseif (Location::class === $class) {
                 $disabled = $this->em->getConnection()->fetchFirstColumn('WITH RECURSIVE inactive(id) AS (
@@ -179,18 +181,19 @@ final class InventoryService
         if (in_array($class, [Balance::class, Movement::class], true) && isset($filters['location_id'])) {
             $qb->andWhere('IDENTITY(r.location) = :locationFilter')->setParameter('locationFilter', (int) $filters['location_id']);
         }
-        foreach (['customer_id' => 'customer', 'supplier_id' => 'supplier'] as $input => $field) {
-            if (Document::class === $class && isset($filters[$input])) {
-                $relation = 'purchase-orders' === $resource && 'supplier' === $field ? 'poHeader.vendor' : 'r.'.$field;
-                $qb->andWhere('IDENTITY('.$relation.') = :'.$field)->setParameter($field, (int) $filters[$input]);
-            }
+        if (Document::class === $class && isset($filters['supplier_id'])) {
+            $relation = 'purchase-orders' === $resource ? 'poHeader.vendor' : 'r.supplier';
+            $qb->andWhere('IDENTITY('.$relation.') = :supplier')->setParameter('supplier', (int) $filters['supplier_id']);
+        }
+        if ('orders' === $resource && isset($filters['sales_channel_id'])) {
+            $qb->andWhere('IDENTITY(soHeader.salesChannel) = :salesChannel')->setParameter('salesChannel', (int) $filters['sales_channel_id']);
         }
         if (!empty($filters['search'])) {
             $fields = match ($class) {
-                Product::class => ['name', 'sku', 'description', 'barcode'], Customer::class => ['name', 'email', 'code'], Supplier::class => !empty($filters['vendor_name_only']) ? ['name'] : ['name', 'email', 'code'], Location::class => ['name', 'code'], Category::class, Warehouse::class => ['name'], Document::class => ['number', 'vendorNumber'], default => [],
+                Product::class => ['name', 'sku', 'description', 'barcode'], Supplier::class => !empty($filters['vendor_name_only']) ? ['name'] : ['name', 'email', 'code'], Location::class => ['name', 'code'], Category::class, Warehouse::class, SalesChannel::class, Carrier::class => ['name'], Document::class => 'orders' === $resource ? ['number', 'soHeader.channelOrderNumber', 'soHeader.customerName'] : ['number', 'vendorNumber'], default => [],
             };
             if ($fields) {
-                $qb->andWhere($qb->expr()->orX(...array_map(fn ($field) => 'LOWER('.('purchase-orders' === $resource && 'vendorNumber' === $field ? 'poHeader.vendorNumber' : 'r.'.$field).') LIKE :search', $fields)))->setParameter('search', '%'.strtolower($filters['search']).'%');
+                $qb->andWhere($qb->expr()->orX(...array_map(fn ($field) => 'LOWER('.(str_contains($field, '.') ? $field : ('purchase-orders' === $resource && 'vendorNumber' === $field ? 'poHeader.vendorNumber' : 'r.'.$field)).') LIKE :search', $fields)))->setParameter('search', '%'.strtolower($filters['search']).'%');
             }
         }
         foreach (['date_from' => '>=', 'date_to' => '<='] as $field => $operator) {
@@ -203,13 +206,13 @@ final class InventoryService
             $qb->andWhere($dateField.' '.$operator.' :'.$field)->setParameter($field, 'orders' === $resource ? $date->format('Y-m-d') : $date);
         }
         $sorts = ['id' => 'id', 'created_at' => 'createdAt'];
-        if (in_array($class, [Product::class, Customer::class, Supplier::class, Location::class, Category::class, Warehouse::class], true)) {
+        if (in_array($class, [Product::class, Supplier::class, Location::class, Category::class, Warehouse::class, SalesChannel::class, Carrier::class], true)) {
             $sorts['name'] = 'name';
         }
         if (Product::class === $class) {
             $sorts += ['sku' => 'sku', 'stock' => 'stock'];
         }
-        $salesSorts = ['number' => 'r.number', 'status' => 'r.status', 'customer_id' => 'soHeader.customerName', 'customer_reference' => 'soHeader.customerReference', 'total' => 'soHeader.total', 'order_date' => 'soHeader.orderDate'];
+        $salesSorts = ['number' => 'r.number', 'status' => 'r.status', 'customer_name' => 'soHeader.customerName', 'sales_channel' => 'soChannel.name', 'channel_order_number' => 'soHeader.channelOrderNumber', 'total' => 'soHeader.total', 'order_date' => 'soHeader.orderDate'];
         if ('orders' === $resource) {
             $sorts += array_combine(array_keys($salesSorts), array_keys($salesSorts));
         }
@@ -335,6 +338,55 @@ final class InventoryService
         $document->vendorNumberKey = $key;
     }
 
+    private function validateOrderCustomer(array $data, bool $required): void
+    {
+        if (($required || array_key_exists('customer_name', $data)) && (!is_string($data['customer_name'] ?? null) || '' === trim($data['customer_name']))) {
+            $this->invalid('Enter the customer name for this order.');
+        }
+        foreach (['customer_name', 'customer_email'] as $field) {
+            if (isset($data[$field]) && mb_strlen($data[$field]) > 255) {
+                $this->invalid($field.' must be at most 255 characters.');
+            }
+        }
+    }
+
+    /** One order per Sales Channel and Channel Order # (trimmed, case-insensitive); blank numbers are not checked. */
+    private function assignSalesChannel(Document $order, array $data): void
+    {
+        $current = $order->details['sales_channel_id'] ?? null;
+        $channelId = array_key_exists('sales_channel_id', $data) ? $this->positive($data, 'sales_channel_id') : $current;
+        $numberChanged = array_key_exists('channel_order_number', $data);
+        if ($channelId === $current && !$numberChanged) {
+            return;
+        }
+        if (null === $channelId) {
+            $this->invalid('Choose a sales channel before entering a channel order #.');
+        }
+        $channel = $this->get('sales-channels', $channelId);
+        $this->em->refresh($channel, LockMode::PESSIMISTIC_WRITE);
+        if ($channelId !== $current && !$channel->isActive) {
+            $this->invalid('Choose an active sales channel.');
+        }
+        $number = $numberChanged ? SalesChannelOrderNumber::normalize($data['channel_order_number']) : ($order->details['channel_order_number'] ?? null);
+        $key = SalesChannelOrderNumber::key($number);
+        if (null !== $key) {
+            $duplicate = $this->em->getRepository(SalesOrder::class)->findOneBy(['salesChannel' => $channel, 'channelOrderKey' => $key]);
+            if ($duplicate && $duplicate->document->id !== $order->id) {
+                throw new \Symfony\Component\HttpKernel\Exception\ConflictHttpException(sprintf('Channel order # %s already exists for %s on sales order %s.', $number, $channel->name, $duplicate->document->number));
+            }
+        }
+        $order->details['sales_channel_id'] = $channel->id;
+        $order->details['channel_order_number'] = $number;
+    }
+
+    public function channelLabel(Document $order): string
+    {
+        $channel = isset($order->details['sales_channel_id']) ? $this->em->find(SalesChannel::class, $order->details['sales_channel_id'])?->name : null;
+        $number = $order->details['channel_order_number'] ?? null;
+
+        return implode(' · ', array_filter([$channel, null === $number ? null : 'Channel order # '.$number]));
+    }
+
     public function getProduct(int $id): Product
     {
         return $this->em->find(Product::class, $id) ?? throw new NotFoundHttpException('Product not found.');
@@ -361,9 +413,8 @@ final class InventoryService
             $class = self::RESOURCES[$resource];
             if (Document::class === $class || 'stock-adjustments' === $resource) {
                 $allowed = match ($resource) {
-                    'orders' => ['customer_id', 'customer_name', 'location_id', 'items', 'notes', 'status', 'tax', 'shipping', 'discount_type', 'discount_value', 'currency', 'order_date', 'customer_email', 'customer_address', 'customer_reference', 'expected_ship_date', 'payment_terms', 'source', 'external_id', 'metadata', 'approval_required', 'stock_location_id'],
+                    'orders' => ['sales_channel_id', 'channel_order_number', 'customer_name', 'location_id', 'items', 'status', 'tax', 'shipping', 'discount_value', 'currency', 'order_date', 'customer_email', 'customer_address', 'source', 'external_id', 'metadata', 'approval_required', 'stock_location_id'],
                     'purchase-orders' => ['supplier_id', 'vendor_number', 'items', 'notes', 'status', 'tax', 'shipping', 'currency', 'order_date', 'expected_date', 'payment_terms', 'location_id', 'warehouse_id', 'receiving_bin_id', 'use_default_receiving_bin', 'stock_location_id'],
-                    'order-returns' => ['order_id', 'items', 'reason', 'notes'],
                     'stock-audits' => ['location_id', 'items', 'notes'],
                     'stock-transfers' => ['from_location_id', 'to_location_id', 'items', 'notes', 'status', 'approval_required', 'shipping_method', 'estimated_arrival'],
                     default => ['product_id', 'location_id', 'quantity', 'type', 'reason'],
@@ -378,7 +429,7 @@ final class InventoryService
                 $location = $this->get('locations', $this->positive($data, 'location_id'));
                 $quantity = $this->integer($data, 'quantity');
                 $type = $data['type'] ?? 'manual';
-                if (!in_array($type, ['manual', 'count', 'damage', 'return'], true)) {
+                if (!in_array($type, ['manual', 'count', 'damage'], true)) {
                     $this->invalid('Invalid adjustment type.');
                 }
                 if (0 === $quantity) {
@@ -392,10 +443,10 @@ final class InventoryService
                 $record->kind = $resource;
                 $record->number = strtoupper(substr($resource, 0, 2)).'-'.bin2hex(random_bytes(10));
                 $record->status = match ($resource) {
-                    'orders' => $this->salesOrderStorage->active($this->em) ? 'pending_fulfillment' : 'pending', 'purchase-orders' => 'pending_receipt', 'order-returns' => 'requested', default => 'draft',
+                    'orders' => $this->salesOrderStorage->active($this->em) ? 'pending_fulfillment' : 'pending', 'purchase-orders' => 'pending_receipt', default => 'draft',
                 };
                 $record->details = $data;
-                unset($record->details['items']);
+                unset($record->details['items'], $record->details['sales_channel_id'], $record->details['channel_order_number']);
                 $this->normalizeMoneyDetails($record->details);
                 if ('purchase-orders' === $resource) {
                     unset($record->details['status'], $record->details['vendor_number']);
@@ -403,16 +454,15 @@ final class InventoryService
                 if (!empty($data['approval_required'])) {
                     $record->details['approval_status'] = 'pending';
                 }
-                $record->items = 'order-returns' === $resource ? $this->returnRequestLines($data) : ('stock-audits' === $resource ? $this->countLines($data) : $this->lines($data['items'] ?? [], $resource));
+                $record->items = 'stock-audits' === $resource ? $this->countLines($data) : $this->lines($data['items'] ?? [], $resource);
                 $this->validateDetails($record->details);
                 $this->totals->calculate($record->items, $record->details);
                 if ('orders' === $resource) {
-                    if (isset($data['customer_id'])) {
-                        $record->customer = $this->get('customers', $this->positive($data, 'customer_id'));
+                    if (!isset($data['sales_channel_id'])) {
+                        $this->invalid('Choose a sales channel.');
                     }
-                    if (!$record->customer && empty($data['customer_name'])) {
-                        $this->invalid('customer_id or customer_name is required.');
-                    }
+                    $this->validateOrderCustomer($data, true);
+                    $this->assignSalesChannel($record, $data);
                     if (!isset($data['location_id'])) {
                         $this->invalid('Choose a ship-from location.');
                     }
@@ -423,15 +473,13 @@ final class InventoryService
                         }
                     } else {
                         $record->details['stock_mode'] = 'shipment';
-                        $record->items = array_map(static fn ($line) => $line + ['picked_quantity' => 0, 'packed_quantity' => 0, 'shipped_quantity' => 0, 'returned_quantity' => 0, 'legacy_unshipped_quantity' => 0], $record->items);
+                        $record->items = array_map(static fn ($line) => $line + ['picked_quantity' => 0, 'packed_quantity' => 0, 'shipped_quantity' => 0, 'legacy_unshipped_quantity' => 0], $record->items);
                     }
                 } elseif ('purchase-orders' === $resource) {
                     $this->purchaseDestination($record, $data, []);
                     unset($record->details['use_default_receiving_bin']);
                     $record->supplier = $this->get('suppliers', $this->positive($data, 'supplier_id'));
                     $this->setVendorNumber($record, $data['vendor_number'] ?? null);
-                } elseif ('order-returns' === $resource) {
-                    // Return request validation runs under the source order lock.
                 } elseif ('stock-audits' === $resource) {
                     $this->get('locations', $this->positive($data, 'location_id'));
                 } else {
@@ -463,16 +511,15 @@ final class InventoryService
             if ($record instanceof Document) {
                 $common = ['notes', 'currency', 'order_date', 'tax', 'shipping'];
                 if ('orders' === $record->kind) {
-                    $this->fields($data, [...$common, 'items', 'customer_id', 'customer_name', 'customer_email', 'customer_address', 'customer_reference', 'location_id', 'expected_ship_date', 'payment_terms', 'discount_type', 'discount_value', 'status', 'metadata', 'source', 'external_id', 'edit_token', 'stock_location_id']);
+                    $this->fields($data, ['currency', 'order_date', 'tax', 'shipping', 'items', 'sales_channel_id', 'channel_order_number', 'customer_name', 'customer_email', 'customer_address', 'location_id', 'discount_value', 'status', 'metadata', 'source', 'external_id', 'edit_token', 'stock_location_id']);
                     if ($this->salesOrderStorage->active($this->em)) {
                         $this->loadLineProducts($record->items);
                         if (isset($data['items'])) {
                             $this->loadLineProducts($data['items']);
                         }
                         $this->salesOrderWorkflow->edit($record, $data, fn ($line) => $this->lines([$line], 'orders')[0], $this->em);
-                        if (isset($data['customer_id'])) {
-                            $record->customer = $this->get('customers', $this->positive($data, 'customer_id'));
-                        }
+                        $this->validateOrderCustomer($data, false);
+                        $this->assignSalesChannel($record, $data);
                         if (isset($data['location_id']) && $data['location_id'] !== ($record->details['location_id'] ?? null)) {
                             $bin = $this->selectBin($this->positive($data, 'location_id'));
                             if (array_sum(array_column($record->items, 'legacy_unshipped_quantity')) > 0) {
@@ -488,8 +535,8 @@ final class InventoryService
                             ]);
                         }
                     } else {
-                        $this->fields($data, [...$common, 'items', 'customer_id', 'customer_name', 'customer_email', 'customer_address', 'discount_type', 'discount_value', 'status', 'metadata', 'source', 'external_id']);
-                        if (array_diff(array_keys($data), ['notes', 'status']) && !in_array($record->status, ['pending', 'processing'], true)) {
+                        $this->fields($data, ['currency', 'order_date', 'tax', 'shipping', 'items', 'customer_name', 'customer_email', 'customer_address', 'discount_value', 'status', 'metadata', 'source', 'external_id']);
+                        if (array_diff(array_keys($data), ['status']) && !in_array($record->status, ['pending', 'processing'], true)) {
                             $this->invalid('Only open orders can be edited.');
                         }
                         if (isset($data['items'])) {
@@ -502,9 +549,6 @@ final class InventoryService
                                 $this->ledger->move($this->stockProduct($line), $location, -$line['quantity'], 'sale', $record->number, '');
                             }
                             $record->items = $lines;
-                        }
-                        if (isset($data['customer_id'])) {
-                            $record->customer = $this->get('customers', $this->positive($data, 'customer_id'));
                         }
                     }
                 } elseif ('purchase-orders' === $record->kind) {
@@ -524,7 +568,7 @@ final class InventoryService
                     if ('draft' !== $record->status) {
                         $this->invalid('Only draft documents can be edited.');
                     }
-                    if (in_array($record->kind, ['stock-audits', 'order-returns'], true)) {
+                    if ('stock-audits' === $record->kind) {
                         $this->invalid('Counts are immutable; cancel and create a replacement.');
                     }
                     $this->fields($data, ['items', 'notes']);
@@ -536,7 +580,7 @@ final class InventoryService
                     $record->details['approval_status'] = 'pending';
                 }
                 $details = $data;
-                unset($details['items'], $details['status'], $details['edit_token'], $details['vendor_number'], $details['use_default_receiving_bin']);
+                unset($details['items'], $details['status'], $details['edit_token'], $details['vendor_number'], $details['use_default_receiving_bin'], $details['sales_channel_id'], $details['channel_order_number']);
                 $record->details = array_replace($record->details, $details);
                 $this->normalizeMoneyDetails($record->details);
                 $this->validateDetails($record->details);
@@ -573,6 +617,12 @@ final class InventoryService
                     $this->invalid('Cancel the document before deletion.');
                 }
             }
+            if ($record instanceof Carrier && $this->em->getRepository(\App\Entity\Inventory\ItemFulfillment::class)->count(['carrier' => $record])) {
+                $this->invalid('Carriers used by fulfillments cannot be deleted.');
+            }
+            if ($record instanceof SalesChannel && $this->em->createQuery('SELECT COUNT(h.document) FROM '.SalesOrder::class.' h WHERE h.salesChannel = :channel')->setParameter('channel', $record)->getSingleScalarResult()) {
+                $this->invalid('Sales channels used by sales orders cannot be deleted; deactivate instead.');
+            }
             if ($record instanceof Product && $this->em->createQuery('SELECT COUNT(m.id) FROM App\\Entity\\Inventory\\Movement m JOIN m.product p WHERE p = :product')->setParameter('product', $record)->getSingleScalarResult()) {
                 $this->invalid('Products with stock history cannot be deleted; deactivate instead.');
             }
@@ -608,29 +658,9 @@ final class InventoryService
             }
             $this->em->refresh($doc, LockMode::PESSIMISTIC_WRITE);
             $this->fields($data, match ($action) {
-                'receive' => 'purchase-orders' === $resource ? ['items', 'request_id', 'edit_token', 'received_date', 'reference', 'notes', 'confirm_over_receipt'] : [], 'return' => ['items'], 'pay', 'refund' => ['amount', 'reference', 'method', 'notes'],
+                'receive' => 'purchase-orders' === $resource ? ['items', 'request_id', 'edit_token', 'received_date', 'reference', 'notes', 'confirm_over_receipt'] : [], 'pay', 'refund' => ['amount', 'reference', 'method', 'notes'],
                 'close' => ['items', 'reason'], 'reopen' => [], 'reject' => ['reason'], 'ship' => ['tracking_number', 'carrier', 'items', 'shipping_method', 'estimated_arrival', 'edit_token', 'request_id'], default => [],
             });
-            if ('order-returns' === $resource) {
-                if ('approve' === $action) {
-                    $this->state($doc, ['requested']);
-                    $doc->status = 'approved';
-                } elseif ('cancel' === $action) {
-                    $this->state($doc, ['requested', 'approved']);
-                    $doc->status = 'cancelled';
-                } elseif ('receive' === $action) {
-                    $this->state($doc, ['approved']);
-                    $order = $this->get('orders', $doc->details['order_id']);
-                    $this->em->refresh($order, LockMode::PESSIMISTIC_WRITE);
-                    $returns = array_map(static fn ($line) => ['id' => $line['order_line_id'], 'quantity' => $line['quantity'], 'receiving_location_id' => $line['receiving_location_id']], $doc->items);
-                    $this->returnItems($order, ['items' => $returns]);
-                    $doc->status = 'received';
-                } else {
-                    throw new NotFoundHttpException();
-                }
-
-                return $doc;
-            }
             if ('purchase-orders' === $resource && in_array($action, ['submit', 'approve', 'reject'], true)) {
                 $this->invalid('Purchase orders do not use approvals.');
             }
@@ -700,11 +730,6 @@ final class InventoryService
 
                     return $doc;
                 }
-                if ('return' === $action) {
-                    $this->returnItems($doc, $data);
-
-                    return $doc;
-                }
                 if ('ship' === $action) {
                     $this->shipOrder($doc, $data);
 
@@ -713,8 +738,8 @@ final class InventoryService
                 if ('revert-shipment' === $action) {
                     $this->state($doc, ['shipped']);
                     foreach ($doc->items as $line) {
-                        if (!empty($line['returned_quantity'])) {
-                            $this->invalid('Cannot revert shipment after returns.');
+                        if (!empty($line['historical_restocked_quantity'])) {
+                            $this->invalid('Cannot revert a shipment whose stock was already restored.');
                         }
                     }
                     $doc->items = array_map(static fn ($line) => array_replace($line, ['shipped_quantity' => 0, 'shipped_serials' => []]), $doc->items);
@@ -1035,49 +1060,6 @@ final class InventoryService
         return $result;
     }
 
-    private function returnRequestLines(array $data): array
-    {
-        $order = $this->get('orders', $this->positive($data, 'order_id'));
-        $this->em->refresh($order, LockMode::PESSIMISTIC_WRITE);
-        $this->state($order, ['processing', 'shipped', 'delivered', 'partially_fulfilled', 'fulfilled', 'closed']);
-        $requests = $data['items'] ?? [];
-        if (!$requests || !array_is_list($requests) || count($requests) > 500) {
-            $this->invalid('Return request lines are required.');
-        }
-        $pending = [];
-        foreach ($this->em->getRepository(Document::class)->findBy(['kind' => 'order-returns', 'status' => ['requested', 'approved']]) as $request) {
-            if ($request->details['order_id'] !== $order->id) {
-                continue;
-            }
-            foreach ($request->items as $line) {
-                $pending[$line['order_line_id']] = ($pending[$line['order_line_id']] ?? 0) + $line['quantity'];
-            }
-        }
-        $source = array_column($order->items, null, 'id');
-        $result = [];
-        $seen = [];
-        foreach ($requests as $request) {
-            if (!is_array($request)) {
-                $this->invalid('Invalid return request line.');
-            }
-            $this->fields($request, ['id', 'quantity', 'receiving_location_id', 'receiving_stock_location_id']);
-            $id = $this->positive($request, 'id');
-            if (isset($seen[$id]) || !isset($source[$id])) {
-                $this->invalid('Unknown or duplicate order line.');
-            }
-            $seen[$id] = true;
-            $line = $source[$id];
-            $quantity = $this->positive($request, 'quantity');
-            if ($quantity > ($line['shipped_quantity'] ?? (in_array($order->status, ['shipped', 'delivered'], true) ? $line['quantity'] : 0)) - ($line['returned_quantity'] ?? 0) - ($pending[$id] ?? 0)) {
-                $this->invalid('Return request exceeds available shipped quantity.');
-            }
-            $location = $this->returnLocation($request);
-            $result[] = ['id' => count($result) + 1, 'order_line_id' => $id, 'product_id' => $line['product_variant_id'] ?? $line['product_id'], 'quantity' => $quantity, 'receiving_location_id' => $location->id, 'unit_price' => $line['unit_price']];
-        }
-
-        return $result;
-    }
-
     public function supplierPrices(int $supplierId, int $page, int $limit): array
     {
         $supplier = $this->get('suppliers', $supplierId);
@@ -1147,42 +1129,6 @@ final class InventoryService
         }
         $payments[] = ['id' => count($payments) + 1, 'type' => $action, 'amount' => (string) $amount, 'reference' => $data['reference'] ?? '', 'method' => $data['method'] ?? '', 'notes' => $data['notes'] ?? '', 'created_at' => (new \DateTimeImmutable())->format(DATE_ATOM)];
         $doc->details['payments'] = $payments;
-    }
-
-    private function returnItems(Document $doc, array $data): void
-    {
-        $this->state($doc, ['processing', 'shipped', 'delivered', 'partially_fulfilled', 'fulfilled', 'closed']);
-        $returns = $data['items'] ?? [];
-        if (!$returns || !array_is_list($returns) || count($returns) > 500) {
-            $this->invalid('Return lines are required.');
-        }
-        $seen = [];
-        $items = $doc->items;
-        $indexes = array_flip(array_column($items, 'id'));
-        foreach ($returns as $return) {
-            if (!is_array($return)) {
-                $this->invalid('Invalid return line.');
-            }
-            $this->fields($return, ['id', 'quantity', 'receiving_location_id', 'receiving_stock_location_id']);
-            $id = $this->positive($return, 'id');
-            if (isset($seen[$id]) || !isset($indexes[$id])) {
-                $this->invalid('Unknown or duplicate return line.');
-            }
-            $seen[$id] = true;
-            $line = &$items[$indexes[$id]];
-            $quantity = $this->positive($return, 'quantity');
-            if ($quantity > ($line['shipped_quantity'] ?? (in_array($doc->status, ['shipped', 'delivered'], true) ? $line['quantity'] : 0)) - ($line['returned_quantity'] ?? 0)) {
-                $this->invalid('Return exceeds shipped quantity.');
-            }
-            $location = $this->returnLocation($return);
-            $movement = $this->ledger->move($this->stockProduct($line), $location, $quantity, 'return', $doc->number, '');
-            if ($this->salesOrderStorage->active($this->em)) {
-                $movement->salesOrderLine = $this->salesOrderStorage->line($doc, $id, $this->em);
-            }
-            $line['returned_quantity'] = ($line['returned_quantity'] ?? 0) + $quantity;
-            unset($line);
-        }
-        $doc->items = $items;
     }
 
     private function loadLineProducts(array $lines): void
@@ -1287,18 +1233,6 @@ final class InventoryService
             ?? throw new NotFoundHttpException('The selected location does not exist.');
 
         return $this->purchaseOrderWarehouse->postingLocation($site);
-    }
-
-    private function returnLocation(array $line): Location
-    {
-        if (!isset($line['receiving_stock_location_id'])) {
-            return $this->get('locations', $this->positive($line, 'receiving_location_id'));
-        }
-        if (isset($line['receiving_location_id'])) {
-            $this->invalid('Select just one receiving location.');
-        }
-
-        return $this->locationPostingPoint($this->positive($line, 'receiving_stock_location_id'));
     }
 
     private function selectBin(int $id): Location
@@ -1409,7 +1343,21 @@ final class InventoryService
 
     private function editMaster(object $record, array $data): void
     {
-        $allowed = $record instanceof Product ? ['name', 'sku', 'description', 'price', 'cost', 'is_active', 'category_id', 'barcode', 'min_stock', 'unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock'] : ($record instanceof Location ? ['name', 'code', 'warehouse_id', 'parent_id', 'aisle', 'shelf', 'bin', 'is_active'] : (($record instanceof Category || $record instanceof Warehouse) ? ($record instanceof Category ? ['name', 'parent_id', 'description', 'notes', 'metadata'] : ['name', 'metadata', 'is_active']) : ['name', 'email', 'phone', 'company_name', 'contact_name', 'billing_address', 'shipping_address', 'address', 'city', 'country', 'tax_id', 'payment_terms', 'currency', 'notes', 'is_active', 'code', 'state', 'zip_code', 'website', 'rating', 'metadata', 'billing_city', 'billing_state', 'billing_zip_code', 'billing_country', 'shipping_city', 'shipping_state', 'shipping_zip_code', 'shipping_country', 'credit_limit']));
+        if ($record instanceof Carrier) {
+            $this->fields($data, ['name']);
+            $name = trim($data['name'] ?? $record->name);
+            if ('' === $name || mb_strlen($name) > 255) {
+                $this->invalid('Enter a carrier name of at most 255 characters.');
+            }
+            $same = $this->em->createQuery('SELECT c.id FROM '.Carrier::class.' c WHERE LOWER(c.name) = :name')->setParameter('name', mb_strtolower($name))->getSingleColumnResult();
+            if (array_diff($same, [$record->id])) {
+                throw new \Symfony\Component\HttpKernel\Exception\ConflictHttpException('A carrier with this name already exists.');
+            }
+            $record->name = $name;
+
+            return;
+        }
+        $allowed = $record instanceof SalesChannel ? ['name', 'is_active'] : ($record instanceof Product ? ['name', 'sku', 'description', 'price', 'cost', 'is_active', 'category_id', 'barcode', 'min_stock', 'unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock'] : ($record instanceof Location ? ['name', 'code', 'warehouse_id', 'parent_id', 'aisle', 'shelf', 'bin', 'is_active'] : (($record instanceof Category || $record instanceof Warehouse) ? ($record instanceof Category ? ['name', 'parent_id', 'description', 'notes', 'metadata'] : ['name', 'metadata', 'is_active']) : ['name', 'email', 'phone', 'company_name', 'contact_name', 'billing_address', 'shipping_address', 'address', 'city', 'country', 'tax_id', 'payment_terms', 'currency', 'notes', 'is_active', 'code', 'state', 'zip_code', 'website', 'rating', 'metadata', 'billing_city', 'billing_state', 'billing_zip_code', 'billing_country', 'shipping_city', 'shipping_state', 'shipping_zip_code', 'shipping_country', 'credit_limit'])));
         if (array_diff(array_keys($data), $allowed)) {
             $this->invalid('Unsupported fields: '.implode(', ', array_diff(array_keys($data), $allowed)));
         }
@@ -1425,7 +1373,7 @@ final class InventoryService
         }
         foreach ($data as $field => $value) {
             $property = 'is_active' === $field ? 'isActive' : $field;
-            if ('code' === $field && ($record instanceof Customer || $record instanceof Supplier)) {
+            if ('code' === $field && $record instanceof Supplier) {
                 if (!is_string($value) || strlen($value) > 255) {
                     $this->invalid('Invalid contact code.');
                 }
@@ -1491,6 +1439,12 @@ final class InventoryService
         }
         if ('' === $record->name) {
             $this->invalid('name is required.');
+        }
+        if ($record instanceof SalesChannel) {
+            $same = $this->em->createQuery('SELECT c.id FROM '.SalesChannel::class.' c WHERE LOWER(c.name) = :name')->setParameter('name', mb_strtolower($record->name))->getSingleColumnResult();
+            if (array_diff($same, [$record->id])) {
+                throw new \Symfony\Component\HttpKernel\Exception\ConflictHttpException('A sales channel with this name already exists.');
+            }
         }
         if ($record instanceof Product && ('' === $record->sku || strlen($record->sku) > 100)) {
             $this->invalid('sku is required and must be at most 100 characters.');
@@ -1595,7 +1549,7 @@ final class InventoryService
             $key = strtolower(preg_replace('/[A-Z]/', '_$0', $key));
             if ($value instanceof \DateTimeInterface) {
                 $value = $value->format(DATE_ATOM);
-            } elseif (null === $value && in_array($key, ['parent', 'category', 'warehouse', 'customer', 'supplier', 'product', 'location', 'item_receipt'], true)) {
+            } elseif (null === $value && in_array($key, ['parent', 'category', 'warehouse', 'supplier', 'product', 'location', 'item_receipt'], true)) {
                 $key .= '_id';
             } elseif (is_object($value)) {
                 $key .= '_id';
@@ -1607,6 +1561,9 @@ final class InventoryService
             foreach (['address', 'city', 'state', 'zip_code', 'country', 'phone', 'email', 'notes'] as $field) {
                 unset($result['details'][$field]);
             }
+        }
+        if ($record instanceof SalesChannel) {
+            $result['is_selectable'] = $record->isActive;
         }
         if ($record instanceof Location) {
             $result['is_selectable'] = $record->isSelectable();
@@ -1643,8 +1600,13 @@ final class InventoryService
             $result['edit_token'] = SalesOrderWorkflow::token($record);
             $result['fulfillment_quantity'] = array_sum(array_column($record->items, 'shipped_quantity'));
             $result['order_date'] = $record->details['order_date'] ?? $record->createdAt->format('Y-m-d');
-            $result['customer_reference'] = $record->details['customer_reference'] ?? '';
-            $result['customer_name'] = $record->details['customer_name'] ?? $record->customer?->name ?? '';
+            $result['customer_name'] = $record->details['customer_name'] ?? '';
+            $result['customer_email'] = $record->details['customer_email'] ?? '';
+            $result['customer_address'] = $record->details['customer_address'] ?? '';
+            $channelId = $record->details['sales_channel_id'] ?? null;
+            $result['sales_channel_id'] = $channelId;
+            $result['sales_channel'] = $channelId ? $this->em->find(SalesChannel::class, $channelId)?->name : null;
+            $result['channel_order_number'] = $record->details['channel_order_number'] ?? null;
         }
         if ($record instanceof Document) {
             $result = array_replace($result, $this->totals->calculate($record->items, $record->details));
@@ -1657,6 +1619,14 @@ final class InventoryService
                 $result['balance_due'] = (string) \Brick\Math\BigDecimal::of($result['total'])->minus($paid);
                 $result['payment_status'] = $paid->isZero() ? 'unpaid' : ($paid->isLessThan($result['total']) ? 'partial' : ($paid->isEqualTo($result['total']) ? 'paid' : 'overpaid'));
             }
+        }
+
+        if ($record instanceof Document && 'orders' === $record->kind) {
+            $result['items'] = array_map(static function (array $line): array {
+                unset($line['historical_restocked_quantity']);
+
+                return $line;
+            }, $result['items']);
         }
 
         return $record instanceof Document ? ProductIdentity::flatten($result) : $result;

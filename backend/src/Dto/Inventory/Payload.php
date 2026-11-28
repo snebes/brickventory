@@ -51,8 +51,10 @@ final readonly class Payload
         #[Assert\Length(max: 10000)]
         public ?string $code = null,
         public ?bool $is_active = null,
-        public ?int $customer_id = null,
         public ?int $supplier_id = null,
+        public ?int $sales_channel_id = null,
+        #[Assert\Length(max: 255)]
+        public ?string $channel_order_number = null,
         #[Assert\Length(max: 10000)]
         public ?string $customer_name = null,
         public ?int $location_id = null,
@@ -73,8 +75,6 @@ final readonly class Payload
         public ?string $discount_value = null,
         public ?string $order_date = null,
         public ?string $expected_date = null,
-        #[Assert\Date] public ?string $expected_ship_date = null,
-        #[Assert\Length(max: 255)] public ?string $customer_reference = null,
         public ?string $customer_email = null,
         public ?string $customer_address = null,
         public ?string $source = null,
@@ -114,7 +114,6 @@ final readonly class Payload
         public ?string $shipping_zip_code = null,
         public ?string $shipping_country = null,
         public ?string $credit_limit = null,
-        public ?int $order_id = null,
         public ?string $shipping_method = null,
         public ?string $estimated_arrival = null,
         public ?int $reorder_point = null,

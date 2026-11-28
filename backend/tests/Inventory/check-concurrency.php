@@ -19,12 +19,13 @@ $inventory = $container->get(App\Inventory\InventoryService::class);
 if (($argv[1] ?? '') === 'worker') {
     $product = (int) $argv[2];
     $location = (int) $argv[3];
+    $channel = (int) $argv[4];
     $inventory->getProduct($product);
     echo "READY\n";
     fflush(STDOUT);
     fgets(STDIN);
     try {
-        $inventory->create('orders', ['customer_name' => 'Concurrent buyer', 'location_id' => $location, 'items' => [['product_id' => $product, 'quantity' => 1]]]);
+        $inventory->create('orders', ['sales_channel_id' => $channel, 'customer_name' => 'Concurrent buyer', 'location_id' => $location, 'items' => [['product_id' => $product, 'quantity' => 1]]]);
         echo "CREATED\n";
     } catch (Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException) {
         echo "INSUFFICIENT\n";
@@ -35,9 +36,10 @@ $key = bin2hex(random_bytes(4));
 $product = $inventory->create('products', ['name' => 'Concurrent stock', 'sku' => 'CONCURRENT-'.$key]);
 $location = $inventory->create('locations', ['name' => 'Concurrent bin', 'code' => 'CONCURRENT-'.$key]);
 $inventory->create('stock-adjustments', ['product_id' => $product->id, 'location_id' => $location->id, 'quantity' => 1]);
+$channel = $inventory->create('sales-channels', ['name' => 'Concurrent channel '.$key]);
 $workers = [];
 for ($i = 0; $i < 2; ++$i) {
-    $process = proc_open([PHP_BINARY, __FILE__, 'worker', $product->id, $location->id], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $backend);
+    $process = proc_open([PHP_BINARY, __FILE__, 'worker', $product->id, $location->id, $channel->id], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $backend);
     if ('READY' !== trim(fgets($pipes[1]))) {
         throw new RuntimeException('Worker not ready: '.stream_get_contents($pipes[2]));
     }

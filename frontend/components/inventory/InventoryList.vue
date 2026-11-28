@@ -89,7 +89,7 @@ const sortable = (column: string) =>
         ? config.columns.includes(column)
         : props.resource === 'products' && ['sku', 'name', 'stock'].includes(column)
 const columnLabel = (column: string) =>
-    props.resource === 'orders' && column === 'customer_id' ? 'Customer' : label(column)
+    props.resource === 'orders' && column === 'customer_name' ? 'Customer' : label(column)
 function sortBy(column: string) {
     direction.value = sort.value === column && direction.value === 'asc' ? 'desc' : 'asc'
     sort.value = column
@@ -145,7 +145,7 @@ function clear() {
                         <option value="">All statuses</option>
                         <option v-for="value in config.statuses" :key="value" :value="value">{{ value }}</option>
                     </select></label
-                ><label v-if="['products', 'customers'].includes(resource)"
+                ><label v-if="['products', 'sales-channels'].includes(resource)"
                     >Visibility<select v-model="active">
                         <option value="">All records</option>
                         <option value="true">Active</option>
@@ -227,15 +227,10 @@ function clear() {
                             <td v-for="(column, index) in config.columns" :key="column">
                                 <NuxtLink v-if="index === 0" class="record-link" :to="`/${resource}/${record.id}`">{{
                                     display(record[column], column)
-                                }}</NuxtLink><template v-else-if="resource === 'orders' && column === 'customer_id'"
-                                    ><NuxtLink v-if="record.customer_id" :to="`/customers/${record.customer_id}`">{{
-                                        record.customer_name ||
-                                        record.details?.customer_name ||
-                                        `#${record.customer_id}`
-                                    }}</NuxtLink
-                                    ><span v-else>{{
-                                        record.customer_name || record.details?.customer_name || '—'
-                                    }}</span></template
+                                }}</NuxtLink><NuxtLink
+                                    v-else-if="resource === 'orders' && column === 'sales_channel' && record.sales_channel_id"
+                                    :to="`/sales-channels/${record.sales_channel_id}`"
+                                    >{{ record.sales_channel }}</NuxtLink
                                 ><InventoryReference
                                     v-else-if="referenceResource(resource, column) && record[column]"
                                     :resource="referenceResource(resource, column)!"

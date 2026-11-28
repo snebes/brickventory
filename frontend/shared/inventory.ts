@@ -56,18 +56,6 @@ const field = (key: string, label: string, type = 'text', extra: Partial<Field> 
 const name = field('name', 'Name', 'text', { required: true })
 const notes = field('notes', 'Notes', 'textarea', { detail: true })
 const active = field('is_active', 'Active', 'checkbox')
-const contact = [
-    name,
-    field('code', 'Code'),
-    field('email', 'Email', 'email'),
-    field('phone', 'Phone', 'text', { detail: true }),
-    field('company_name', 'Company', 'text', { detail: true }),
-    field('contact_name', 'Contact person', 'text', { detail: true }),
-    field('currency', 'Currency', 'text', { detail: true }),
-    field('payment_terms', 'Payment terms', 'text', { detail: true }),
-    notes,
-    active,
-]
 const pricing = [
     field('currency', 'Currency'),
     field('order_date', 'Order date', 'date'),
@@ -132,21 +120,12 @@ export const inventoryResources: Record<string, Resource> = {
             active,
         ],
     },
-    customers: {
-        title: 'Customers',
-        singular: 'Customer',
-        description: 'Keep customer details and order history together.',
-        columns: ['name', 'code', 'email', 'is_active'],
-        fields: [
-            ...contact,
-            ...['billing', 'shipping'].flatMap((prefix) =>
-                ['address', 'city', 'state', 'zip_code', 'country'].map((part) =>
-                    field(`${prefix}_${part}`, `${prefix} ${part.replaceAll('_', ' ')}`, 'text', { detail: true }),
-                ),
-            ),
-            field('tax_id', 'Tax ID', 'text', { detail: true }),
-            field('credit_limit', 'Credit limit', 'money', { detail: true }),
-        ],
+    'sales-channels': {
+        title: 'Sales channels',
+        singular: 'Sales channel',
+        description: 'Marketplaces and storefronts that sales orders come from.',
+        columns: ['name', 'is_active', 'created_at'],
+        fields: [field('name', 'Name', 'text', { required: true, maxLength: 255 }), active],
     },
     suppliers: {
         title: 'Vendors',
@@ -158,21 +137,18 @@ export const inventoryResources: Record<string, Resource> = {
     orders: {
         title: 'Sales orders',
         singular: 'Sales order',
-        description: 'Record customer demand, then pick, pack and ship linked fulfillments.',
+        description: 'Record channel orders, then pick, pack and ship linked fulfillments.',
         document: true,
-        columns: ['number', 'status', 'customer_id', 'customer_reference', 'total', 'order_date'],
+        columns: ['number', 'status', 'sales_channel', 'channel_order_number', 'customer_name', 'total', 'order_date'],
         statuses: ['pending_fulfillment', 'partially_fulfilled', 'fulfilled', 'closed', 'cancelled'],
         fields: [
-            field('customer_id', 'Customer', 'combobox', { resource: 'customers' }),
-            field('customer_name', 'Customer name'),
-            field('customer_email', 'Customer email', 'email'),
+            field('sales_channel_id', 'Sales channel', 'combobox', { resource: 'sales-channels', required: true, selectable: true }),
+            field('channel_order_number', 'Channel order #', 'text', { maxLength: 255 }),
+            field('customer_name', 'Customer name', 'text', { required: true, maxLength: 255 }),
+            field('customer_email', 'Customer email', 'email', { maxLength: 255 }),
             field('customer_address', 'Customer address', 'textarea'),
             field('stock_location_id', 'Ship-from location', 'combobox', { resource: 'locations', required: true, selectable: true }),
-            field('customer_reference', 'Customer PO #'),
-            ...pricing.filter((f) => f.key !== 'approval_required'),
-            field('expected_ship_date', 'Expected ship date', 'date'),
-            field('payment_terms', 'Terms'),
-            field('discount_type', 'Order discount', 'select', { options: ['fixed', 'percent'] }),
+            ...pricing.filter((f) => ['order_date', 'tax', 'shipping'].includes(f.key)),
             field('discount_value', 'Discount value', 'money'),
         ],
     },
@@ -194,8 +170,7 @@ export const inventoryResources: Record<string, Resource> = {
         fields: [
             field('supplier_id', 'Vendor', 'select', { required: true, resource: 'suppliers' }),
             field('vendor_number', 'Vendor #', 'text', { required: true, maxLength: 255 }),
-            ...pricing.filter((f) => f.key !== 'approval_required'),
-            field('payment_terms', 'Terms'),
+            ...pricing.filter((f) => ['order_date', 'tax', 'shipping'].includes(f.key)),
             field('stock_location_id', 'Location', 'combobox', { resource: 'locations', required: true, selectable: true }),
             field('expected_date', 'Expected receipt date', 'date'),
         ],
@@ -242,7 +217,7 @@ export const inventoryResources: Record<string, Resource> = {
             field('product_id', 'Product', 'select', { required: true, resource: 'products' }),
             field('stock_location_id', 'Location', 'combobox', { required: true, resource: 'locations', selectable: true }),
             field('quantity', 'Change in quantity', 'integer', { required: true }),
-            field('type', 'Reason type', 'select', { options: ['manual', 'count', 'damage', 'return'] }),
+            field('type', 'Reason type', 'select', { options: ['manual', 'count', 'damage'] }),
             field('reason', 'Reason', 'textarea'),
         ],
     },
@@ -255,19 +230,6 @@ export const inventoryResources: Record<string, Resource> = {
         statuses: ['draft', 'completed', 'cancelled'],
         fields: [
             field('stock_location_id', 'Location', 'combobox', { required: true, resource: 'locations', selectable: true }),
-            field('notes', 'Notes', 'textarea'),
-        ],
-    },
-    'order-returns': {
-        title: 'Returns',
-        singular: 'Return request',
-        description: 'Approve and receive customer returns.',
-        document: true,
-        columns: ['number', 'status', 'total', 'created_at'],
-        statuses: ['requested', 'approved', 'received', 'cancelled'],
-        fields: [
-            field('order_id', 'Order', 'select', { required: true, resource: 'orders' }),
-            field('reason', 'Reason', 'textarea'),
             field('notes', 'Notes', 'textarea'),
         ],
     },
@@ -299,7 +261,7 @@ export const inventoryResources: Record<string, Resource> = {
 }
 export const navigation = [
     { label: 'Catalog', resources: ['products', 'categories'] },
-    { label: 'Sales', resources: ['orders', 'shipments', 'order-returns', 'customers'] },
+    { label: 'Sales', resources: ['orders', 'shipments', 'sales-channels'] },
     { label: 'Purchasing', resources: ['purchase-orders', 'item-receipts', 'replenishment', 'suppliers'] },
     {
         label: 'Stock control',

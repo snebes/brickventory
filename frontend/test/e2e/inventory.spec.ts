@@ -33,6 +33,13 @@ async function choose(page: Page, id: string, value = '1') {
             .getByRole('option', { name, exact: true }).click()
         return
     }
+    if (id === 'field-sales_channel_id') {
+        const name = value === '2' ? 'BrickLink' : 'Amazon'
+        await input.fill(name)
+        await page.getByRole('listbox', { name: 'Sales channels', exact: true })
+            .getByRole('option', { name, exact: true }).click()
+        return
+    }
     if ((await input.getAttribute('role')) === 'combobox') {
         await page.locator(`#${id}`).fill('BRICK-RED')
         await page.getByRole('option').filter({ hasText: 'BRICK-RED' }).click()
@@ -191,7 +198,7 @@ test('sorts inventory by clicking Stock and keeps sorting across pages and reloa
     await expect(rows.first()).toContainText('HEADER-27')
 })
 
-test('sales-order columns use order dates and customer references with paged header sorting', async ({
+test('sales-order columns use order dates and channels with paged header sorting', async ({
     page,
     request,
 }) => {
@@ -200,8 +207,9 @@ test('sales-order columns use order dates and customer references with paged hea
         await request.post(`${backend}/api/v1/orders`, {
             headers,
             data: {
+                sales_channel_id: i % 2 ? 2 : 1,
+                channel_order_number: `CH-${String(27 - i).padStart(2, '0')}`,
                 customer_name: `Customer-${String(27 - i).padStart(2, '0')}`,
-                customer_reference: `REF-${String(27 - i).padStart(2, '0')}`,
                 order_date: `2026-01-${String(28 - i).padStart(2, '0')}`,
                 location_id: 1,
                 items: [{ product_id: 1, quantity: 1, unit_price: String(i + 1) }],
@@ -216,8 +224,9 @@ test('sales-order columns use order dates and customer references with paged hea
     await expect(page.locator('thead th')).toHaveText([
         /Number/,
         /Status/,
+        /Sales channel/,
+        /Channel order #/,
         /^Customer\s/,
-        /Customer reference/,
         /Total/,
         /Order date/,
         /View record/,
@@ -228,7 +237,11 @@ test('sales-order columns use order dates and customer references with paged hea
     await expect(date).toHaveAttribute('aria-sort', 'descending')
     await expect(rows.first().getByRole('link', { name: 'ORDERS-1', exact: true })).toBeVisible()
     await expect(rows.first()).toContainText('Customer-27')
-    await expect(rows.first()).toContainText('REF-27')
+    await expect(rows.first()).toContainText('CH-27')
+    await expect(rows.first().getByRole('link', { name: 'Amazon', exact: true })).toHaveAttribute(
+        'href',
+        '/sales-channels/1',
+    )
     await dateButton.click()
     await expect(date).toHaveAttribute('aria-sort', 'ascending')
     await expect(rows.first().getByRole('link', { name: 'ORDERS-28', exact: true })).toBeVisible()
@@ -241,8 +254,9 @@ test('sales-order columns use order dates and customer references with paged hea
     await expect(date).toHaveAttribute('aria-sort', 'descending')
     await expect(rows.first().getByRole('link', { name: 'ORDERS-26', exact: true })).toBeVisible()
     for (const [name, field] of [
-        ['Customer reference', 'customer_reference'],
-        ['Customer', 'customer_id'],
+        ['Customer', 'customer_name'],
+        ['Sales channel', 'sales_channel'],
+        ['Channel order #', 'channel_order_number'],
         ['Number', 'number'],
         ['Status', 'status'],
         ['Total', 'total'],
@@ -268,7 +282,18 @@ test('creates a non-posting sales order, partially fulfills and corrects it, and
 }) => {
     await login(page)
     await page.goto('/orders/new')
+    await expect(page.locator('#field-customer_id')).toHaveCount(0)
+    await expect(page.getByRole('combobox', { name: 'Sales channel *', exact: true })).toBeVisible()
+    for (const key of ['currency', 'expected_ship_date', 'payment_terms', 'discount_type', 'customer_reference'])
+        await expect(page.locator(`#field-${key}`)).toHaveCount(0)
+    const summary = page.locator('aside').filter({ has: page.getByRole('heading', { name: 'Summary', exact: true }) })
+    for (const label of ['Tax', 'Shipping', 'Discount value'])
+        await expect(summary.getByLabel(label, { exact: true })).toBeVisible()
+    await choose(page, 'field-sales_channel_id', '2')
+    await page.locator('#field-channel_order_number').fill(' BL-1001 ')
     await page.locator('#field-customer_name').fill('Walk-in buyer')
+    await page.locator('#field-customer_email').fill('walk-in@example.com')
+    await page.locator('#field-customer_address').fill('1 Brick Lane')
     const location = page.getByRole('combobox', { name: /Ship-from location/ })
     await location.fill('Missing location')
     await expect(page.getByText('No locations found.', { exact: true })).toBeVisible()
@@ -287,21 +312,73 @@ test('creates a non-posting sales order, partially fulfills and corrects it, and
     await expect(page.getByRole('cell', { name: '10', exact: true })).toBeVisible()
     await page.locator('#sales-quantity-0').fill('3')
     await page.locator('#sales-rate-0').fill('.1234567890')
+    await summary.getByLabel('Discount value', { exact: true }).fill('.10')
     await page.getByRole('button', { name: 'Save sales order', exact: true }).click()
     await expect(page.getByRole('heading', { name: /ORDERS-1/ })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Primary information', exact: true })).toBeVisible()
+    const details = page.locator('.details-grid')
+    await expect(details).toContainText(/Ship-from location\s*Main warehouse/)
+    await expect(details).toContainText(/Sales channel\s*BrickLink/)
+    await expect(details.getByRole('link', { name: 'BrickLink' })).toHaveAttribute('href', '/sales-channels/2')
+    await expect(page.locator('aside').filter({ has: page.getByRole('heading', { name: 'Summary', exact: true }) }))
+        .toContainText('Balance due')
+    await expect(page.locator('.totals')).toHaveCount(0)
+    await expect(details).toContainText(/Channel order #\s*BL-1001/)
+    await expect(details).toContainText(/Customer email\s*walk-in@example\.com/)
+    const saved = (await (await request.get(`${backend}/__state`)).json()).requests.find(
+        (entry: any) => entry.method === 'POST' && entry.path === '/api/v1/location-orders',
+    ).body
+    expect(saved).toMatchObject({ sales_channel_id: 2, customer_name: 'Walk-in buyer', customer_address: '1 Brick Lane' })
+    expect(saved.channel_order_number.trim()).toBe('BL-1001')
+    expect(saved).toMatchObject({ discount_value: '0.10' })
+    for (const key of ['customer_id', 'currency', 'expected_ship_date', 'payment_terms', 'discount_type', 'notes'])
+        expect(saved).not.toHaveProperty(key)
     await page.getByRole('link', { name: 'Fulfill order', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'New item fulfillment', exact: true })).toBeVisible()
+    await expect(page.locator('.details-grid')).toContainText(/Channel order #\s*BL-1001/)
     await expect(page.getByLabel('Quantity for fulfillment line 1', { exact: true })).toHaveValue('3')
     await expect(page.getByRole('columnheader', { name: 'Available at location' })).toBeVisible()
     await expect(page.getByRole('cell', { name: '10', exact: true })).toBeVisible()
     await page.getByLabel('Quantity for fulfillment line 1', { exact: true }).fill('1')
+    for (const field of ['Reference', 'Memo', 'Shipping method'])
+        await expect(page.getByLabel(field, { exact: true })).toHaveCount(0)
+    const carrier = page.getByRole('combobox', { name: 'Carrier', exact: true })
+    await page.getByRole('button', { name: 'Show carriers', exact: true }).click()
+    await expect(carrier).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByRole('button', { name: '+ Create carrier…', exact: true })).toBeVisible()
+    await carrier.fill('Parcel Express')
+    await page.getByRole('button', { name: '+ Create carrier…', exact: true }).click()
+    const carrierDialog = page.getByRole('dialog', { name: 'Create carrier', exact: true })
+    await expect(carrierDialog.getByLabel('Carrier name', { exact: true })).toHaveValue('Parcel Express')
+    await carrierDialog.getByRole('button', { name: 'Save and select carrier', exact: true }).click()
+    await expect(carrierDialog).toBeHidden()
+    await expect(carrier).toHaveValue('Parcel Express')
+    const tracking = page.getByLabel('Tracking number', { exact: true })
+    await tracking.fill('PX-101')
+    await expect(tracking).toHaveValue('PX-101')
     await page.getByRole('button', { name: 'Save fulfillment', exact: true }).click()
     await expect(page).toHaveURL(/\/shipments\/1$/)
+    const carrierDisplay = page.getByLabel('Carrier', { exact: true })
+    await expect(carrierDisplay).toHaveValue('Parcel Express')
+    await expect(carrierDisplay).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Show carriers', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: 'Edit fulfillment', exact: true }).click()
+    await expect(carrier).toBeEnabled()
+    await page.getByRole('button', { name: 'Show carriers', exact: true }).click()
+    await page.getByRole('listbox', { name: 'Carriers', exact: true })
+        .getByRole('option', { name: 'Parcel Express', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Save fulfillment', exact: true })).toBeVisible()
     await page.getByLabel('Quantity for fulfillment line 1', { exact: true }).fill('2')
     await page.getByRole('button', { name: 'Save fulfillment', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Edit fulfillment', exact: true })).toBeVisible()
     await page.goto('/orders/1')
+    await expect(page.getByRole('link', { name: 'Download pick list', exact: true })).toHaveCount(0)
+    await expect(
+        page.locator('main').locator('h2').filter({ hasText: /^(Line items|Fulfillments)$/ }),
+    ).toHaveText(['Line items', 'Fulfillments'])
+    const orderActions = page.getByRole('button', { name: 'Record payment', exact: true }).locator('..')
+    await expect(orderActions.getByRole('button', { name: 'Receive return', exact: true })).toHaveCount(0)
+    await expect(orderActions.getByRole('link', { name: 'Create return request', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: 'Record payment', exact: true }).click()
     await page.getByLabel('Amount', { exact: true }).fill('2.50')
     await page.getByRole('button', { name: 'Confirm pay', exact: true }).click()
@@ -309,7 +386,20 @@ test('creates a non-posting sales order, partially fulfills and corrects it, and
     const state = await (await request.get(`${backend}/__state`)).json()
     expect(state.records.orders[0].items[0].shipped_quantity).toBe(2)
     expect(state.records['item-fulfillments']).toHaveLength(1)
+    expect(state.records['item-fulfillments'][0]).toMatchObject({
+        carrier_id: 1, carrier: 'Parcel Express', tracking_number: 'PX-101',
+    })
     expect(state.records.orders[0].items[0].unit_price).toBe('0.1235')
+    const fulfillments = page.getByRole('heading', { name: 'Fulfillments', exact: true }).locator('..')
+    await fulfillments.getByRole('link', { name: 'IF-1', exact: true }).click()
+    await expect(page.getByRole('link', { name: 'ORDERS-1', exact: true })).toHaveAttribute('href', '/orders/1')
+    await page.getByRole('button', { name: 'Delete fulfillment', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Delete IF-1?', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Confirm delete fulfillment', exact: true }).click()
+    await expect(page).toHaveURL(/\/orders\/1$/)
+    await expect(page.getByText('No active fulfillments.', { exact: true })).toBeVisible()
+    const deleted = (await (await request.get(`${backend}/__state`)).json()).records['item-fulfillments'][0]
+    expect(deleted.status).toBe('voided')
 })
 
 test('receives a purchase order immediately after saving by document line ID', async ({ page, request }) => {
@@ -563,20 +653,13 @@ test('supports mobile navigation without horizontal page overflow', async ({ pag
     await page.screenshot({ path: '/tmp/brickventory-mobile.png', fullPage: true, animations: 'disabled' })
 })
 
-test('creates contacts and completes a stock transfer', async ({ page, request }) => {
+test('creates a vendor and completes a stock transfer', async ({ page, request }) => {
     await login(page)
-    for (const [resource, name] of [
-        ['customers', 'New customer'],
-        ['suppliers', 'New supplier'],
-    ]) {
-        await page.goto(`/${resource}/new`)
-        await page.getByLabel('Name *', { exact: true }).fill(name!)
-        if (resource === 'customers') await page.getByLabel('Email', { exact: true }).fill(`${resource}@example.com`)
-        await page
-            .getByRole('button', { name: `Save ${resource === 'customers' ? 'customer' : 'vendor'}`, exact: true })
-            .click()
-        await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
-    }
+    await expect(page.getByRole('link', { name: 'Customers', exact: true })).toHaveCount(0)
+    await page.goto('/suppliers/new')
+    await page.getByLabel('Name *', { exact: true }).fill('New supplier')
+    await page.getByRole('button', { name: 'Save vendor', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'New supplier', exact: true })).toBeVisible()
     await page.goto('/stock-transfers/new')
     await choose(page, 'field-from_stock_location_id')
     await choose(page, 'field-to_stock_location_id', '2')
@@ -597,7 +680,52 @@ test('creates contacts and completes a stock transfer', async ({ page, request }
     ).toEqual([{ product_id: 1, quantity: 2 }])
 })
 
-test('creates a zero physical count and a customer return request', async ({ page, request }) => {
+test('manages sales channels and rejects duplicate channel order numbers on new orders', async ({ page, request }) => {
+    await login(page)
+    await page.goto('/orders/new')
+    await page.getByLabel('Customer name *', { exact: true }).fill('Draft buyer')
+    const channel = page.getByRole('combobox', { name: 'Sales channel *', exact: true })
+    await channel.fill('eBay')
+    await page.getByRole('button', { name: '+ Create sales channel…', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Create sales channel', exact: true })
+    await expect(dialog.getByLabel('Sales channel name', { exact: true })).toHaveValue('eBay')
+    await dialog.getByRole('button', { name: 'Save and select sales channel', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect(channel).toHaveValue('eBay')
+    await channel.click()
+    await expect(page.getByRole('option', { name: 'eBay', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByLabel('Customer name *', { exact: true })).toHaveValue('Draft buyer')
+    await page.goto('/sales-channels')
+    await page.getByRole('link', { name: 'eBay', exact: true }).click()
+    await page.getByRole('link', { name: 'Edit', exact: true }).click()
+    await page.getByLabel('Active', { exact: true }).uncheck()
+    await page.getByRole('button', { name: 'Save sales channel', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'eBay', exact: true })).toBeVisible()
+    await expect(page.locator('.details-grid')).toContainText(/Inactive/i)
+    await page.goto('/sales-channels')
+    await expect(page.getByRole('link', { name: 'eBay', exact: true })).toBeVisible()
+
+    await request.post(`${backend}/api/v1/orders`, {
+        headers: { Authorization: 'Bearer frontend-test-token' },
+        data: { sales_channel_id: 1, channel_order_number: 'AMZ-1', customer_name: 'First', location_id: 1, items: [{ product_id: 1, quantity: 1 }] },
+    })
+    await page.goto('/orders/new')
+    expect(await channel.evaluate((el: HTMLInputElement) => el.validity.valueMissing)).toBe(true)
+    await channel.fill('eBay')
+    await expect(page.getByText('No sales channels found. Create one below.')).toBeVisible()
+    await expect(channel).toHaveJSProperty('validationMessage', 'Select an existing sales channel or create a new one.')
+    await choose(page, 'field-sales_channel_id', '1')
+    await page.locator('#field-channel_order_number').fill('amz-1')
+    await page.locator('#field-customer_name').fill('Second')
+    await selectLocation(page)
+    await choose(page, 'sales-item-0')
+    await page.locator('#sales-quantity-0').fill('1')
+    await page.getByRole('button', { name: 'Save sales order', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('Channel order # amz-1 already exists for Amazon on sales order ORDERS-1.')
+    await expect(page).toHaveURL(/\/orders\/new$/)
+})
+
+test('creates a zero physical count', async ({ page }) => {
     await login(page)
     await page.goto('/stock-audits/new')
     await choose(page, 'field-stock_location_id')
@@ -608,22 +736,7 @@ test('creates a zero physical count and a customer return request', async ({ pag
     await page.getByRole('button', { name: 'Complete', exact: true }).click()
     await page.getByRole('button', { name: 'Confirm complete', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    await page.request.post('/api/inventory/orders', {
-        data: { customer_name: 'Buyer', location_id: 1, items: [{ product_id: 1, quantity: 3, unit_price: '1.25' }] },
-    })
-    await page.request.post('/api/inventory/orders/1/process', { data: {} })
-    await page.request.post('/api/inventory/orders/1/ship', { data: { items: [{ id: 1, quantity: 3 }] } })
-    await page.goto('/order-returns/new')
-    await choose(page, 'field-order_id')
-    await page.getByLabel('Return quantity', { exact: true }).fill('1')
-    await choose(page, 'return-location-0', '2')
-    await page.getByRole('button', { name: 'Save return request', exact: true }).click()
-    await expect(page.getByRole('heading', { name: /ORDER-RETURNS-1/ })).toBeVisible()
-    const state = await (await request.get(`${backend}/__state`)).json()
-    expect(
-        state.requests.find((entry: any) => entry.method === 'POST' && entry.path === '/api/v1/order-returns').body
-            .items,
-    ).toMatchObject([{ id: 1, quantity: 1, receiving_stock_location_id: 2 }])
+
 })
 
 test('uses a flat product catalog with no variation entry points', async ({ page, request }) => {
@@ -818,6 +931,7 @@ test('pastes sales-order items, corrects validation errors, and appends without 
             await request.post(`${backend}/api/v1/orders`, {
                 headers,
                 data: {
+                    sales_channel_id: 1,
                     customer_name: 'Paste buyer',
                     location_id: 1,
                     items: [{ product_id: 1, quantity: 3, unit_price: '2.3456' }],
@@ -882,7 +996,7 @@ test('fulfillment queue supports pick, pack, ship and package tracking', async (
     const headers = { Authorization: 'Bearer frontend-test-token' }
     await request.post(`${backend}/api/v1/orders`, {
         headers,
-        data: { customer_name: 'Buyer', location_id: 1, items: [{ product_id: 1, quantity: 2 }] },
+        data: { sales_channel_id: 1, customer_name: 'Buyer', location_id: 1, items: [{ product_id: 1, quantity: 2 }] },
     })
     await page.goto('/shipments?view=orders')
     await page.getByRole('link', { name: 'Fulfill order', exact: true }).click()
@@ -933,8 +1047,12 @@ test('queues product CSVs and can leave, cancel and resume the background import
 test('creates a name-only vendor inline without losing the purchase order', async ({ page, request }) => {
     await login(page)
     await page.goto('/purchase-orders/new')
-    await page.getByText('Additional information', { exact: true }).click()
-    await page.getByLabel('Memo', { exact: true }).fill('Keep my unfinished order')
+    const orderDate = new Date(await page.locator('#field-order_date').inputValue())
+    const expectedDate = new Date(await page.locator('#field-expected_date').inputValue())
+    expect(expectedDate.getTime() - orderDate.getTime()).toBe(7 * 24 * 60 * 60 * 1000)
+    await expect(page.getByText('Additional information', { exact: true })).toHaveCount(0)
+    await expect(page.getByLabel('Currency', { exact: true })).toHaveCount(0)
+    await expect(page.getByLabel('Terms', { exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: '+ Add line', exact: true }).click()
     await choose(page, 'product-0')
     await page.locator('#quantity-0').fill('7')
@@ -947,7 +1065,6 @@ test('creates a name-only vendor inline without losing the purchase order', asyn
     await page.getByRole('button', { name: 'Save and select vendor', exact: true }).click()
     await expect(page.getByRole('dialog')).not.toBeVisible()
     await expect(vendor).toHaveValue('New inline vendor')
-    await expect(page.getByLabel('Memo', { exact: true })).toHaveValue('Keep my unfinished order')
     await expect(page.locator('#quantity-0')).toHaveValue('7')
     await savePurchaseOrder(page)
     await expect(page).toHaveURL(/\/purchase-orders\/1$/)
@@ -1165,7 +1282,6 @@ test('uses vendor item search and refreshes automatic rates while preserving man
     ).data
     await login(page)
     await page.goto('/purchase-orders/new')
-    await page.locator('#field-currency').fill('USD')
     async function vendorPick(name: string) {
         await page.getByRole('combobox', { name: 'Vendor *', exact: true }).fill(name)
         await page.getByRole('option', { name, exact: true }).click()
@@ -1185,9 +1301,6 @@ test('uses vendor item search and refreshes automatic rates while preserving man
     await expect(page.getByLabel('Vendor SKU for line 1', { exact: true })).toHaveText('SECOND-RED')
     await expect(page.locator('#price-0')).toHaveValue('1.11')
     await expect(page.locator('#price-1')).toHaveValue('1.35')
-    await page.locator('#field-currency').fill('EUR')
-    await expect(page.locator('#price-1')).toHaveValue('0.50')
-    await expect(page.locator('#price-0')).toHaveValue('1.11')
     await page.locator('#quantity-1').press('Enter')
     await page.locator('#product-2').fill(unlinked.sku)
     await page.getByRole('option').filter({ hasText: unlinked.sku }).click()

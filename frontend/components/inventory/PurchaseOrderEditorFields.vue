@@ -9,6 +9,7 @@ const props = defineProps<{
     lines: InventoryLine[]
     disabled?: boolean
     hasReceipts?: boolean
+    currency?: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>]; amounts: [string[]] }>()
 const api = useInventoryApi(),
@@ -57,8 +58,6 @@ const primary = computed(() =>
         'vendor_number',
         'order_date',
         'expected_date',
-        'currency',
-        'payment_terms',
         'stock_location_id',
     ].flatMap((key) => props.fields.filter((f) => f.key === key)),
 )
@@ -69,7 +68,7 @@ const primary = computed(() =>
             <h2>Primary information</h2>
             <InventoryFields
                 :fields="primary"
-                :locked="hasReceipts ? ['supplier_id', 'currency', 'stock_location_id'] : []"
+                :locked="hasReceipts ? ['supplier_id', 'stock_location_id'] : []"
                 :model-value="modelValue"
                 :disabled="disabled"
                 @update:model-value="emit('update:modelValue', $event)"
@@ -91,7 +90,7 @@ const primary = computed(() =>
                 </div>
                 <div>
                     <dt>Total</dt>
-                    <dd>{{ displayDecimal(totals.total) }} {{ modelValue.currency }}</dd>
+                    <dd>{{ displayDecimal(totals.total) }} {{ currency }}</dd>
                 </div>
             </dl>
             <p v-else class="muted">Totals calculate after valid items are entered.</p>

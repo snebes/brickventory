@@ -47,10 +47,6 @@ class Document
     /** Compatibility working view; normalized PO/receipt tables own persistence. */
     public array $items = [];
 
-    #[ORM\ManyToOne(targetEntity: Customer::class)]
-    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
-    public ?Customer $customer = null;
-
     #[ORM\ManyToOne(targetEntity: Supplier::class)]
     #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
     public ?Supplier $supplier = null;

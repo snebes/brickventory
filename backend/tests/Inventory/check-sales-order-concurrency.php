@@ -67,10 +67,11 @@ $key = bin2hex(random_bytes(5));
 $uuid = fn () => Symfony\Component\Uid\Uuid::v4()->toRfc4122();
 $w = $inventory->create('warehouses', ['name' => 'Fulfillment race '.$key]);
 $loc = $inventory->create('locations', ['name' => 'Race bin', 'code' => 'IF-'.$key, 'warehouse_id' => $w->id]);
+$channel = $inventory->create('sales-channels', ['name' => 'Fulfillment race '.$key]);
 foreach (['create_same', 'create_different', 'edit_same', 'edit_different', 'competing_pick'] as $scenario) {
     $p = $inventory->create('products', ['name' => 'Race stock', 'sku' => 'IF-RACE-'.$key.'-'.$scenario]);
     $inventory->create('stock-adjustments', ['product_id' => $p->id, 'location_id' => $loc->id, 'quantity' => 5]);
-    $createOrder = fn () => $inventory->create('orders', ['customer_name' => 'Race buyer', 'location_id' => $loc->id, 'items' => [['product_id' => $p->id, 'quantity' => 5]]]);
+    $createOrder = fn () => $inventory->create('orders', ['sales_channel_id' => $channel->id, 'customer_name' => 'Race buyer', 'location_id' => $loc->id, 'items' => [['product_id' => $p->id, 'quantity' => 5]]]);
     $o = $createOrder();
     $request = $uuid();
     $job = ['create', $o->id, App\Inventory\SalesOrderWorkflow::token($o), $request, 3, 'shipped'];

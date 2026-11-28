@@ -45,7 +45,6 @@ the former unrestricted `/api/**` route-rule proxy has been removed.
   CSV import/export, images/documents, batch/serial balances and movement history.
 - Orders with line pricing, taxes/discounts, open-order editing, approvals, partial
   manual shipments, tracking details, payments/refunds, returns, PDFs and email.
-- Customers with full contact/address details and order history.
 - Suppliers with contact/terms/rating, purchase-price history and linked product catalogs.
 - Product supplier terms and primary selection, reorder settings, and a
   replenishment review screen that accounts for incoming/reserved stock and creates
@@ -54,7 +53,7 @@ the former unrestricted `/api/**` route-rule proxy has been removed.
   into a chosen location using the backend's document line IDs.
 - Stock transfers with source/destination selection, preparation/reservation,
   shipping, completion and cancellation.
-- Signed stock adjustments, physical count reconciliation and approved return requests.
+- Signed stock adjustments and physical count reconciliation.
 
 Lists provide search, relevant status/active/low-stock filters, sorting, date ranges,
 pagination, loading/error/retry and empty states. Record selectors search and paginate

@@ -13,14 +13,16 @@ final readonly class InventoryBuckets
     {
     }
 
-    public static function selectSql(bool $sqlite = false): string
+    public static function selectSql(bool $sqlite = false, bool $includeReleasedDemand = true): string
     {
         $transfer = $sqlite
             ? "SELECT CAST(json_extract(j.value,'$.product_id') AS INTEGER) AS product_id, COALESCE(loc.warehouse_id,0) AS warehouse_id, SUM(CAST(json_extract(j.value,'$.quantity') AS INTEGER)) AS quantity FROM inv_document d JOIN json_each(d.items) j JOIN inv_location loc ON loc.id=CAST(json_extract(d.details,'$.from_location_id') AS INTEGER) WHERE d.kind='stock-transfers' AND d.status='prepared' GROUP BY product_id,warehouse_id"
             : "SELECT j.product_id, COALESCE(loc.warehouse_id,0) AS warehouse_id, SUM(j.quantity) AS quantity FROM inv_document d JOIN JSON_TABLE(d.items, '$[*]' COLUMNS(product_id INT PATH '$.product_id', quantity BIGINT PATH '$.quantity')) j ON 1=1 JOIN inv_location loc ON loc.id=CAST(JSON_UNQUOTE(JSON_EXTRACT(d.details,'$.from_location_id')) AS UNSIGNED) WHERE d.kind='stock-transfers' AND d.status='prepared' GROUP BY j.product_id,loc.warehouse_id";
 
+        $remaining = 'l.quantity-l.shipped_quantity-l.legacy_unshipped_quantity'.($includeReleasedDemand ? '-l.released_quantity' : '');
+
         return "WITH onhand AS (SELECT b.product_id,COALESCE(loc.warehouse_id,0) AS warehouse_id,SUM(b.quantity) AS quantity FROM inv_balance b JOIN inv_location loc ON loc.id=b.location_id GROUP BY b.product_id,loc.warehouse_id),
-        demand AS (SELECT l.product_id,COALESCE(loc.warehouse_id,0) AS warehouse_id,SUM(CASE WHEN l.quantity>l.shipped_quantity+l.legacy_unshipped_quantity THEN l.quantity-l.shipped_quantity-l.legacy_unshipped_quantity ELSE 0 END) AS quantity FROM inv_sales_order_line l JOIN inv_sales_order s ON s.document_id=l.sales_order_id JOIN inv_document d ON d.id=s.document_id JOIN inv_location loc ON loc.id=s.location_id WHERE l.removed_at IS NULL AND l.is_closed=0 AND d.status IN ('pending_fulfillment','partially_fulfilled') GROUP BY l.product_id,loc.warehouse_id),
+        demand AS (SELECT l.product_id,COALESCE(loc.warehouse_id,0) AS warehouse_id,SUM(CASE WHEN {$remaining}>0 THEN {$remaining} ELSE 0 END) AS quantity FROM inv_sales_order_line l JOIN inv_sales_order s ON s.document_id=l.sales_order_id JOIN inv_document d ON d.id=s.document_id JOIN inv_location loc ON loc.id=s.location_id WHERE l.removed_at IS NULL AND l.is_closed=0 AND d.status IN ('pending_fulfillment','partially_fulfilled') GROUP BY l.product_id,loc.warehouse_id),
         incoming AS (SELECT l.product_id,COALESCE(p.warehouse_id,0) AS warehouse_id,SUM(CASE WHEN l.quantity>l.received_quantity THEN l.quantity-l.received_quantity ELSE 0 END) AS quantity FROM inv_purchase_order_line l JOIN inv_purchase_order p ON p.document_id=l.purchase_order_id JOIN inv_document d ON d.id=p.document_id WHERE l.removed_at IS NULL AND l.is_closed=0 AND d.status IN ('pending_receipt','partially_received') GROUP BY l.product_id,p.warehouse_id),
         transfers AS ($transfer),
         serialholds AS (SELECT t.product_id,COALESCE(loc.warehouse_id,0) AS warehouse_id,SUM(t.quantity) AS quantity FROM inv_trace_balance t JOIN inv_product_serial s ON s.product_id=t.product_id AND s.serial_number=t.serial JOIN inv_location loc ON loc.id=t.location_id WHERE t.quantity>0 AND t.serial<>'' AND s.status IN ('reserved','damaged') GROUP BY t.product_id,loc.warehouse_id),

@@ -37,8 +37,10 @@ final readonly class SalesOrderSchemaBackfill
         if (!$location) {
             throw new \RuntimeException('Shipping location is missing.');
         }
-        $customer = $row['customer_id'] ? $this->db->fetchAssociative('SELECT * FROM inv_customer WHERE id=?', [$row['customer_id']]) : null;
-        if ($row['customer_id'] && !$customer) {
+        // Historical migrations still run this backfill before the Customer table is removed.
+        $customerId = $row['customer_id'] ?? null;
+        $customer = $customerId ? $this->db->fetchAssociative('SELECT * FROM inv_customer WHERE id=?', [$customerId]) : null;
+        if ($customerId && !$customer) {
             throw new \RuntimeException('Customer is missing.');
         }if (!$customer && empty($details['customer_name'])) {
             throw new \RuntimeException('Guest customer name is missing.');
@@ -68,7 +70,7 @@ final readonly class SalesOrderSchemaBackfill
                 throw new \RuntimeException('Invalid ordered quantity.');
             }
             $line['shipped_quantity'] ??= 0;
-            $line['returned_quantity'] ??= 0;
+            $line['returned_quantity'] ??= $line['historical_restocked_quantity'] ?? 0;
             if (!is_int($line['shipped_quantity']) || $line['shipped_quantity'] < 0 || $line['shipped_quantity'] > $line['quantity'] || !is_int($line['returned_quantity']) || $line['returned_quantity'] < 0 || $line['returned_quantity'] > $line['shipped_quantity']) {
                 throw new \RuntimeException('Shipped/returned quantities require reconciliation.');
             }
@@ -151,24 +153,52 @@ final readonly class SalesOrderSchemaBackfill
         $report = $this->inspect();
         if ($report['issues']) {
             throw new \RuntimeException('Reconcile legacy orders: '.json_encode($report['issues'], JSON_THROW_ON_ERROR));
-        }$count = 0;
+        }
+        $count = 0;
+        $schema = $this->db->createSchemaManager()->introspectTableByUnquotedName('inv_sales_order');
+        $legacyColumns = $schema->hasColumn('discount_type');
+        $hasCustomerLink = $schema->hasColumn('customer_id');
+        $hasCustomerReference = $schema->hasColumn('customer_reference');
+        $hasReturnedColumn = $this->db->createSchemaManager()->introspectTableByUnquotedName('inv_sales_order_line')->hasColumn('returned_quantity');
+        $hasCarrierRelation = $this->db->createSchemaManager()->introspectTableByUnquotedName('inv_item_fulfillment')->hasColumn('carrier_id');
         foreach ($this->orders() as $row) {
-            $this->db->transactional(function () use ($row) {
+            $this->db->transactional(function () use ($row, $legacyColumns, $hasCustomerReference, $hasCarrierRelation, $hasReturnedColumn, $hasCustomerLink) {
                 ['details' => $d,'items' => $items,'location' => $location,'customer' => $customer,'products' => $products,'fulfillments' => $fulfillments,'payments' => $payments,'status' => $status,'stockMode' => $mode,'total' => $total] = $this->source($row);
                 $id = (int) $row['id'];
                 $now = (new \DateTimeImmutable())->format('Y-m-d H:i:s');
                 $core = ['customer_id', 'customer_name', 'customer_email', 'customer_address', 'customer_reference', 'location_id', 'currency', 'order_date', 'expected_ship_date', 'payment_terms', 'notes', 'tax', 'shipping', 'discount_type', 'discount_value'];
-                $extra = array_diff_key($d, array_flip([...$core, 'next_line_id', 'stock_mode', 'payments', 'shipments', 'sales_history', 'storage_history']));
-                $extra['_fields'] = array_values(array_intersect(array_keys($d), $core));
+                $extra = array_diff_key($d, array_flip([...$core, 'channel_order_number', 'next_line_id', 'stock_mode', 'payments', 'shipments', 'sales_history', 'storage_history']));
+                $extra['_fields'] = array_values(array_intersect(array_keys($d), $hasCustomerLink ? $core : array_diff($core, ['customer_id'])));
                 $extra['legacy_status'] = $row['status'];
-                $this->db->insert('inv_sales_order', ['document_id' => $id, 'customer_id' => $row['customer_id'], 'location_id' => $location['id'], 'customer_name' => $d['customer_name'] ?? $customer['name'] ?? '', 'customer_email' => $d['customer_email'] ?? $customer['email'] ?? '', 'customer_address' => $d['customer_address'] ?? ($customer ? json_decode($customer['details'], true)['shipping_address'] ?? '' : ''), 'customer_reference' => $d['customer_reference'] ?? '', 'order_date' => $d['order_date'] ?? substr($row['created_at'], 0, 10), 'expected_ship_date' => $d['expected_ship_date'] ?? null, 'currency_code' => $d['currency'] ?? null, 'payment_terms' => $d['payment_terms'] ?? '', 'memo' => $d['notes'] ?? '', 'stock_mode' => $mode, 'tax_amount' => $d['tax'] ?? '0', 'shipping_amount' => $d['shipping'] ?? '0', 'discount_type' => $d['discount_type'] ?? 'fixed', 'discount_value' => $d['discount_value'] ?? '0', 'subtotal' => $total['subtotal'], 'discount_total' => $total['discount'], 'tax_total' => $total['tax'], 'total' => $total['total'], 'next_line_key' => max($d['next_line_id'] ?? 1, max(array_column($items, 'id')) + 1), 'version' => 1, 'updated_at' => null, 'extra_details' => json_encode($extra, JSON_THROW_ON_ERROR)]);
+                $header = ['document_id' => $id, 'location_id' => $location['id'], 'customer_name' => $d['customer_name'] ?? $customer['name'] ?? '', 'customer_email' => $d['customer_email'] ?? $customer['email'] ?? '', 'customer_address' => $d['customer_address'] ?? ($customer ? json_decode($customer['details'], true)['shipping_address'] ?? '' : ''), 'customer_reference' => $d['customer_reference'] ?? '', 'order_date' => $d['order_date'] ?? substr($row['created_at'], 0, 10), 'expected_ship_date' => $d['expected_ship_date'] ?? null, 'currency_code' => $d['currency'] ?? null, 'payment_terms' => $d['payment_terms'] ?? '', 'memo' => $d['notes'] ?? '', 'stock_mode' => $mode, 'tax_amount' => $d['tax'] ?? '0', 'shipping_amount' => $d['shipping'] ?? '0', 'discount_type' => $d['discount_type'] ?? 'fixed', 'discount_value' => $d['discount_value'] ?? '0', 'subtotal' => $total['subtotal'], 'discount_total' => $total['discount'], 'tax_total' => $total['tax'], 'total' => $total['total'], 'next_line_key' => max($d['next_line_id'] ?? 1, max(array_column($items, 'id')) + 1), 'version' => 1, 'updated_at' => null, 'extra_details' => json_encode($extra, JSON_THROW_ON_ERROR)];
+                if ($hasCustomerLink) {
+                    $header['customer_id'] = $row['customer_id'];
+                }
+                if (!$legacyColumns) {
+                    unset($header['expected_ship_date'], $header['payment_terms'], $header['memo'], $header['discount_type']);
+                    $header['discount_value'] = $this->totals->calculate($items, $d, true)['order_discount_amount'];
+                }
+                if (!$hasCustomerReference) {
+                    unset($header['customer_reference']);
+                    $header['channel_order_number'] = SalesChannelOrderNumber::normalize($d['channel_order_number'] ?? $d['customer_reference'] ?? null);
+                    $header['channel_order_key'] = SalesChannelOrderNumber::key($header['channel_order_number']);
+                }
+                $this->db->insert('inv_sales_order', $header);
                 $map = [];
                 $source = array_column($items, null, 'id');
                 $byProduct = [];
                 foreach ($items as $position => $line) {
                     $product = $products[$line['product_id']];
                     $tracking = array_diff_key($line, array_flip(['id', 'product_id', 'sku', 'name', 'quantity', 'unit_price', 'tax', 'discount_type', 'discount_value', 'picked_quantity', 'packed_quantity', 'shipped_quantity', 'returned_quantity', 'legacy_unshipped_quantity', 'closed']));
-                    $this->db->insert('inv_sales_order_line', ['sales_order_id' => $id, 'product_id' => $product['id'], 'line_key' => $line['id'], 'position' => $position, 'sku_snapshot' => $line['sku'] ?? $product['sku'], 'name_snapshot' => $line['name'] ?? $product['name'], 'quantity' => $line['quantity'], 'picked_quantity' => $line['picked_quantity'], 'packed_quantity' => $line['packed_quantity'], 'shipped_quantity' => $line['shipped_quantity'], 'returned_quantity' => $line['returned_quantity'], 'legacy_unshipped_quantity' => $line['legacy_unshipped_quantity'], 'rate' => $line['unit_price'], 'tax_amount' => $line['tax'] ?? '0', 'discount_type' => $line['discount_type'] ?? 'fixed', 'discount_value' => $line['discount_value'] ?? '0', 'amount' => DecimalAmount::value(\Brick\Math\BigDecimal::of($line['unit_price'])->multipliedBy($line['quantity'])), 'is_closed' => !empty($line['closed']) ? 1 : 0, 'removed_at' => null, 'tracking_details' => json_encode($tracking, JSON_THROW_ON_ERROR)]);
+                    $lineRow = ['sales_order_id' => $id, 'product_id' => $product['id'], 'line_key' => $line['id'], 'position' => $position, 'sku_snapshot' => $line['sku'] ?? $product['sku'], 'name_snapshot' => $line['name'] ?? $product['name'], 'quantity' => $line['quantity'], 'picked_quantity' => $line['picked_quantity'], 'packed_quantity' => $line['packed_quantity'], 'shipped_quantity' => $line['shipped_quantity'], 'returned_quantity' => $line['returned_quantity'], 'legacy_unshipped_quantity' => $line['legacy_unshipped_quantity'], 'rate' => $line['unit_price'], 'tax_amount' => $line['tax'] ?? '0', 'discount_type' => $line['discount_type'] ?? 'fixed', 'discount_value' => $line['discount_value'] ?? '0', 'amount' => DecimalAmount::value(\Brick\Math\BigDecimal::of($line['unit_price'])->multipliedBy($line['quantity'])), 'is_closed' => !empty($line['closed']) ? 1 : 0, 'removed_at' => null, 'tracking_details' => json_encode($tracking, JSON_THROW_ON_ERROR)];
+                    if (!$hasReturnedColumn) {
+                        unset($lineRow['returned_quantity'], $tracking['returned_serials']);
+                        if ($line['returned_quantity'] > 0) {
+                            $tracking['historical_restocked_quantity'] = $line['returned_quantity'];
+                        }
+                        $lineRow['tracking_details'] = json_encode($tracking, JSON_THROW_ON_ERROR);
+                    }
+                    $this->db->insert('inv_sales_order_line', $lineRow);
                     $map[$line['id']] = (int) $this->db->lastInsertId();
                     $byProduct[$product['id']][] = $map[$line['id']];
                 }
@@ -178,7 +208,12 @@ final readonly class SalesOrderSchemaBackfill
                     $date = isset($s['created_at']) ? new \DateTimeImmutable($s['created_at']) : null;
                     $stamp = $date?->format('Y-m-d H:i:s');
                     $snapshot = ['legacy' => true, 'unknown_historical_rate' => true, 'voided_inferred' => !$active, 'order_number' => $row['number'], 'customer_name' => $d['customer_name'] ?? $customer['name'] ?? '', 'customer_address' => $d['customer_address'] ?? '', 'currency' => $d['currency'] ?? null];
-                    $this->db->insert('inv_item_fulfillment', ['sales_order_id' => $id, 'location_id' => $location['id'], 'number' => 'IF-LEGACY-'.$id.'-'.($index + 1), 'fulfillment_key' => $index + 1, 'status' => $active ? 'shipped' : 'voided', 'fulfillment_date' => $date?->format('Y-m-d'), 'picked_at' => $stamp, 'packed_at' => $stamp, 'shipped_at' => $stamp, 'created_at' => $stamp, 'updated_at' => null, 'carrier' => $s['carrier'] ?? '', 'tracking_number' => $s['tracking_number'] ?? '', 'shipping_method' => $s['shipping_method'] ?? '', 'reference' => '', 'memo' => '', 'version' => 1, 'request_id' => null, 'request_hash' => null, 'snapshot' => json_encode($snapshot, JSON_THROW_ON_ERROR)]);
+                    $fulfillment = ['sales_order_id' => $id, 'location_id' => $location['id'], 'number' => 'IF-LEGACY-'.$id.'-'.($index + 1), 'fulfillment_key' => $index + 1, 'status' => $active ? 'shipped' : 'voided', 'fulfillment_date' => $date?->format('Y-m-d'), 'picked_at' => $stamp, 'packed_at' => $stamp, 'shipped_at' => $stamp, 'created_at' => $stamp, 'updated_at' => null, 'carrier' => $s['carrier'] ?? '', 'tracking_number' => $s['tracking_number'] ?? '', 'shipping_method' => $s['shipping_method'] ?? '', 'reference' => '', 'memo' => '', 'version' => 1, 'request_id' => null, 'request_hash' => null, 'snapshot' => json_encode($snapshot, JSON_THROW_ON_ERROR)];
+                    if ($hasCarrierRelation) {
+                        unset($fulfillment['carrier'], $fulfillment['shipping_method'], $fulfillment['reference'], $fulfillment['memo']);
+                        $fulfillment['carrier_id'] = CarrierDirectory::resolveName($this->db, $s['carrier'] ?? '');
+                    }
+                    $this->db->insert('inv_item_fulfillment', $fulfillment);
                     $fid = (int) $this->db->lastInsertId();
                     foreach ($s['items'] as $position => $shipment) {
                         $line = $source[$shipment['id']];

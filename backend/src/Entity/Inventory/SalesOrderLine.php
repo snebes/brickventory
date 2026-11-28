@@ -52,10 +52,10 @@ class SalesOrderLine
     public int $shippedQuantity = 0;
 
     #[ORM\Column(type: 'bigint')]
-    public int $returnedQuantity = 0;
-
-    #[ORM\Column(type: 'bigint')]
     public int $legacyUnshippedQuantity = 0;
+
+    #[ORM\Column(type: 'bigint', options: ['default' => 0])]
+    public int $releasedQuantity = 0;
 
     #[ORM\Column(type: 'decimal', precision: 14, scale: 4)]
     public string $rate = '0.0000';

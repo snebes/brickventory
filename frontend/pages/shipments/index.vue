@@ -56,7 +56,7 @@ useHead({ title: 'Fulfillment · Brickventory' })
                 >Search<input
                     v-model="search"
                     type="search"
-                    placeholder="Order, customer, fulfillment or tracking…" /></label
+                    placeholder="Order, channel order #, customer, fulfillment or tracking…" /></label
             ><label v-if="mode === 'fulfillments'"
                 >Status<select v-model="status">
                     <option value="">All</option>
@@ -77,10 +77,11 @@ useHead({ title: 'Fulfillment · Brickventory' })
                     <tr>
                         <th>{{ mode === 'orders' ? 'Sales order' : 'Fulfillment' }}</th>
                         <th>Status</th>
+                        <th>Channel order #</th>
                         <th>Customer</th>
                         <th v-if="mode === 'fulfillments'">Created from</th>
                         <th>{{ mode === 'orders' ? 'Remaining quantity' : 'Quantity' }}</th>
-                        <th>{{ mode === 'orders' ? 'Expected ship' : 'Date' }}</th>
+                        <th v-if="mode === 'fulfillments'">Date</th>
                         <th v-if="mode === 'fulfillments'">Tracking</th>
                         <th></th>
                     </tr>
@@ -93,19 +94,13 @@ useHead({ title: 'Fulfillment · Brickventory' })
                             }}</NuxtLink>
                         </td>
                         <td>{{ row.status?.replaceAll('_', ' ') }}</td>
+                        <td>{{ [row.sales_channel, row.channel_order_number].filter(Boolean).join(' · ') || '—' }}</td>
                         <td>{{ row.customer }}</td>
                         <td v-if="mode === 'fulfillments'">
                             <NuxtLink :to="`/orders/${row.order_id}`">{{ row.order_number }}</NuxtLink>
                         </td>
                         <td>{{ mode === 'orders' ? row.remaining_quantity : row.total_quantity }}</td>
-                        <td>
-                            {{
-                                display(
-                                    mode === 'orders' ? row.expected_ship_date : row.fulfillment_date,
-                                    'fulfillment_date',
-                                )
-                            }}
-                        </td>
+                        <td v-if="mode === 'fulfillments'">{{ display(row.fulfillment_date, 'fulfillment_date') }}</td>
                         <td v-if="mode === 'fulfillments'">{{ row.carrier }} {{ row.tracking_number }}</td>
                         <td>
                             <NuxtLink

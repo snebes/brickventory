@@ -45,8 +45,8 @@ All lists support `date_from`/`date_to` (inclusive creation dates), `sort_by`
 (`id`, `created_at`, plus `name` for named masters and `sku` for products),
 and `sort_dir` (`asc`/`desc`). Search matches product name/SKU/description/barcode,
 contact name/email/code, location name/code, category/warehouse name, or document
-number. `is_active` filters products, customers, and suppliers.
-Document lists accept `status`, `customer_id`, and `supplier_id`. Product lists
+number. `is_active` filters products and suppliers.
+Document lists accept `status` and `supplier_id`. Product lists
 accept `category_id`, `low_stock`, `location_id`, and `warehouse_id`. Variant lists
 accept `parent_id`. Location lists accept `warehouse_id`. Stock lists accept
 `product_id` and `location_id` (physical product IDs).
@@ -59,14 +59,12 @@ accept `parent_id`. Location lists accept `warehouse_id`. Stock lists accept
 | `categories` | CRUD with parent categories and cycle prevention |
 | `warehouses` | Name-only CRUD; existing address/contact data retained privately |
 | `locations` | CRUD with warehouse, parent location, aisle/shelf/bin metadata and cycle prevention |
-| `customers` | CRUD, unique optional code, full billing/shipping address fields, company/contact, credit limit, payment terms, currency, metadata |
 | `suppliers` | CRUD, unique optional code, full address/contact fields, website, rating, payment terms, currency, metadata |
 | `orders` | CRUD with atomic open-order line edits, customer snapshots/metadata, taxes, shipping, line/order discounts, payment/refund and shipment history |
 | `purchase-orders` | Required vendor-scoped Vendor #, CRUD, safe open-PO edits, stable line IDs, receipt history, supplier SKU, partial receipts, close/reopen |
 | `stock-transfers` | CRUD for drafts, source reservations, shipping metadata, in-transit stock, completion/cancellation |
-| `stock-adjustments` | Create signed adjustments (`manual`, `count`, `damage`, `return`); read manual adjustment history |
+| `stock-adjustments` | Create signed adjustments (`manual`, `count`, `damage`); read manual adjustment history |
 | `stock-audits` | Create count snapshots, complete reconciliation, cancel |
-| `order-returns` | Create return requests, approve, receive, cancel |
 | `stock-movements`, `stock-balances` | Read-only stock ledgers and balances |
 
 Unused masters can be deleted; references and stock history protect records from
@@ -77,14 +75,10 @@ deletion. Deactivate masters with `is_active` when history exists. Each product 
 Actions use `POST /{resource}/{id}/{action}`:
 
 - Orders: `process`, `ship`, `deliver`, `cancel`, `revert-shipment`, `pay`, `refund`,
-  `return`, `submit`, `approve`, `reject`. Creation allocates/deducts stock;
-  cancellation restores it once. Open-order line edits restore the old allocation
-  and apply the new one atomically. Any shipped units prevent cancellation.
-  `ship` accepts optional `items: [{id, quantity}]`; omitting items ships
-  all remaining units. Partial shipment keeps the order processing. Shipment
-  metadata includes `tracking_number`, `carrier`, and `shipping_method`.
-  Reversion resets shipment quantities for a fully shipped order without returns;
-  it does not restock goods. Refunds and physical returns are separate actions.
+  `submit`, `approve`, `reject`. Fulfillments post shipment stock movements.
+  `ship` accepts optional `items: [{id, quantity}]`. Omitting items ships all
+  remaining eligible units. Shipment metadata includes `tracking_number` and
+  `carrier`. Reverting a shipment reverses its stock movement.
 - Purchase orders: `send`, `receive`, `cancel`, `submit`, `approve`, `reject`.
   `send` queues the supplier PDF and marks the draft sent in one transaction;
   invalid recipients or enqueue failures leave it draft. Receipts support partial
@@ -98,10 +92,6 @@ Actions use `POST /{resource}/{id}/{action}`:
   Cancellation is allowed before shipping and releases reservations.
 - Counts: `complete`, `cancel`. Counts reconcile whole-product quantities. An intervening movement
   invalidates the snapshot and requires a replacement count.
-- Return requests: `approve`, `receive`, `cancel`. Request creation checks shipped
-  quantities and outstanding requests. Approval does not change stock; receipt
-  returns units to the selected location. A received request cannot be received again.
-
 Set `approval_required: true` on an order, purchase order, or transfer to start with
 pending approval; alternatively use `submit`. Approval is required before issuing
 or shipping. Rejection of an order cancels/restocks its allocation. Material edits
@@ -145,14 +135,6 @@ POST /api/v1/orders/1/pay
 {"amount":"4.00","reference":"PAY-001","method":"bank_transfer"}
 ```
 
-Direct returns use `items: [{id, quantity, receiving_location_id}]`
-on `POST /orders/{id}/return`. A return request uses the same line fields:
-
-```json
-POST /api/v1/order-returns
-{"order_id":1,"reason":"Wrong item","items":[{"id":1,"quantity":1,"receiving_location_id":1}]}
-```
-
 A stock count uses `POST /stock-audits` with `location_id`, optional `notes`, and
 `items: [{product_id, quantity}]`. Quantities are absolute physical counts, including zero.
 
@@ -163,7 +145,6 @@ Current inventory operations use product quantities by location. Batch identifie
 ## Additional endpoints
 
 - `GET /barcode-lookup/{barcode}` finds an active product.
-- `GET /customers/{id}/orders` lists customer order history.
 - `GET /suppliers/{id}/price-history` paginates purchase-order cost history,
   including received quantities, supplier SKU, currency, and status.
 - `POST /products/import` accepts `{"rows":[...product objects...]}`. Upserts by

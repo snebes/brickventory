@@ -53,20 +53,12 @@ class ItemFulfillment
     #[ORM\Column(type: 'datetime_immutable', nullable: true)]
     public ?\DateTimeImmutable $updatedAt = null;
 
-    #[ORM\Column(type: 'string', length: 255)]
-    public string $carrier = '';
+    #[ORM\ManyToOne(targetEntity: Carrier::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    public ?Carrier $carrier = null;
 
     #[ORM\Column(type: 'string', length: 255)]
     public string $trackingNumber = '';
-
-    #[ORM\Column(type: 'string', length: 255)]
-    public string $shippingMethod = '';
-
-    #[ORM\Column(type: 'string', length: 255)]
-    public string $reference = '';
-
-    #[ORM\Column(type: 'text')]
-    public string $memo = '';
 
     #[ORM\Column(type: 'bigint')]
     public int $version = 1;

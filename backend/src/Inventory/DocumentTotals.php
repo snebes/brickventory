@@ -33,7 +33,7 @@ final class DocumentTotals
         return $discount;
     }
 
-    public function calculate(array $items, array $details): array
+    public function calculate(array $items, array $details, bool $includeOrderDiscount = false): array
     {
         $subtotal = BigDecimal::of('0.00');
         $lineDiscount = BigDecimal::of('0.00');
@@ -44,12 +44,14 @@ final class DocumentTotals
             $lineDiscount = $lineDiscount->plus($this->discount($base, $line));
             $tax = $tax->plus($this->money($line['tax'] ?? '0'));
         }
-        $discount = $lineDiscount->plus($this->discount($subtotal->minus($lineDiscount), $details));
+        $orderDiscount = $this->discount($subtotal->minus($lineDiscount), $details);
+        $discount = $lineDiscount->plus($orderDiscount);
         $shipping = BigDecimal::of($this->money($details['shipping'] ?? '0'));
 
         return array_map(static fn (BigDecimal $amount) => DecimalAmount::value($amount), [
             'subtotal' => $subtotal, 'discount' => $discount, 'tax' => $tax,
             'shipping' => $shipping, 'total' => $subtotal->minus($discount)->plus($tax)->plus($shipping),
+            ...($includeOrderDiscount ? ['order_discount_amount' => $orderDiscount] : []),
         ]);
     }
 }

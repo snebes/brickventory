@@ -61,7 +61,8 @@ final class ItemFulfillments
         if (in_array($order->status, ['closed', 'cancelled'], true)) {
             throw new ConflictHttpException('This order is not open for fulfillment.');
         }
-        $location = $this->storage->header($order, $this->em)->location;
+        $header = $this->storage->header($order, $this->em);
+        $location = $header->location;
         if (!$location->isSelectable()) {
             throw new ConflictHttpException('The ship-from location is inactive.');
         }
@@ -76,13 +77,13 @@ final class ItemFulfillments
             $items[] = ['id' => $line['id'], 'product_id' => $line['product_id'], 'sku' => $line['sku'] ?? $product->sku, 'name' => $line['name'] ?? $product->name, 'ordered_quantity' => $line['quantity'], 'shipped_quantity' => $line['shipped_quantity'] ?? 0, 'allocated_quantity' => $line['picked_quantity'] ?? 0, 'remaining_quantity' => $remaining, 'quantity' => $remaining, 'location_available_quantity' => $available, 'bin_available_quantity' => $available];
         }
 
-        return ['order_id' => $order->id, 'order_number' => $order->number, 'customer' => $order->customer?->name ?? $order->details['customer_name'] ?? '', 'location_id' => $location->id, 'location' => $location->name, 'warehouse' => $location->warehouse?->name, 'edit_token' => SalesOrderWorkflow::token($order), 'fulfillment_date' => date('Y-m-d'), 'items' => $items];
+        return ['order_id' => $order->id, 'order_number' => $order->number, 'customer' => $header->customerName, 'customer_address' => $header->customerAddress, 'sales_channel' => $header->salesChannel?->name, 'channel_order_number' => $header->channelOrderNumber, 'location_id' => $location->id, 'location' => $location->name, 'warehouse' => $location->warehouse?->name, 'edit_token' => SalesOrderWorkflow::token($order), 'fulfillment_date' => date('Y-m-d'), 'items' => $items];
     }
 
     public function listing(FulfillmentQuery $query): array
     {
         $this->em = $this->registry->getManager();
-        $qb = $this->em->getRepository(ItemFulfillment::class)->createQueryBuilder('f')->join('f.salesOrder', 's')->join('s.document', 'd');
+        $qb = $this->em->getRepository(ItemFulfillment::class)->createQueryBuilder('f')->join('f.salesOrder', 's')->join('s.document', 'd')->leftJoin('f.carrier', 'carrier')->addSelect('carrier');
         if ($query->order_id) {
             $this->order($query->order_id);
         }
@@ -91,9 +92,11 @@ final class ItemFulfillments
         }
         if ($query->status) {
             $qb->andWhere('f.status = :status')->setParameter('status', $query->status);
+        } else {
+            $qb->andWhere("f.status <> 'voided'");
         }
         if (trim($query->search)) {
-            $qb->andWhere('(LOWER(f.number) LIKE :q OR LOWER(d.number) LIKE :q OR LOWER(s.customerName) LIKE :q OR LOWER(f.carrier) LIKE :q OR LOWER(f.trackingNumber) LIKE :q)')->setParameter('q', '%'.mb_strtolower(trim($query->search)).'%');
+            $qb->andWhere('(LOWER(f.number) LIKE :q OR LOWER(d.number) LIKE :q OR LOWER(s.customerName) LIKE :q OR LOWER(s.channelOrderNumber) LIKE :q OR LOWER(carrier.name) LIKE :q OR LOWER(f.trackingNumber) LIKE :q)')->setParameter('q', '%'.mb_strtolower(trim($query->search)).'%');
         }
         $total = (int) (clone $qb)->select('COUNT(f.id)')->getQuery()->getSingleScalarResult();
         $records = $qb->orderBy('f.id', 'DESC')->setMaxResults($query->per_page)->setFirstResult(($query->page - 1) * $query->per_page)->getQuery()->getResult();
@@ -108,12 +111,12 @@ final class ItemFulfillments
         $where = " WHERE d.status IN ('pending_fulfillment','partially_fulfilled') AND EXISTS (SELECT 1 FROM inv_sales_order_line l WHERE l.sales_order_id=d.id AND l.removed_at IS NULL AND l.is_closed=0 AND l.quantity>l.picked_quantity)";
         $params = [];
         if (trim($query->search)) {
-            $where .= ' AND (LOWER(d.number) LIKE ? OR LOWER(s.customer_name) LIKE ?)';
-            $params = ['%'.mb_strtolower(trim($query->search)).'%', '%'.mb_strtolower(trim($query->search)).'%'];
+            $where .= ' AND (LOWER(d.number) LIKE ? OR LOWER(s.customer_name) LIKE ? OR LOWER(s.channel_order_number) LIKE ?)';
+            $params = array_fill(0, 3, '%'.mb_strtolower(trim($query->search)).'%');
         }
-        $from = ' FROM inv_sales_order s JOIN inv_document d ON d.id=s.document_id JOIN inv_location loc ON loc.id=s.location_id LEFT JOIN inv_warehouse site ON site.id=loc.warehouse_id';
+        $from = ' FROM inv_sales_order s JOIN inv_document d ON d.id=s.document_id JOIN inv_location loc ON loc.id=s.location_id LEFT JOIN inv_warehouse site ON site.id=loc.warehouse_id LEFT JOIN inv_sales_channel ch ON ch.id=s.sales_channel_id';
         $total = (int) $db->fetchOne('SELECT COUNT(*)'.$from.$where, $params);
-        $rows = $db->fetchAllAssociative('SELECT d.id,d.number,d.status,s.customer_name AS customer,COALESCE(site.name,loc.name) AS location,s.expected_ship_date,(SELECT SUM(CASE WHEN l.quantity>l.picked_quantity THEN l.quantity-l.picked_quantity ELSE 0 END) FROM inv_sales_order_line l WHERE l.sales_order_id=d.id AND l.removed_at IS NULL AND l.is_closed=0) AS remaining_quantity'.$from.$where.' ORDER BY d.id DESC LIMIT '.(int) $query->per_page.' OFFSET '.(int) (($query->page - 1) * $query->per_page), $params);
+        $rows = $db->fetchAllAssociative('SELECT d.id,d.number,d.status,s.customer_name AS customer,ch.name AS sales_channel,s.channel_order_number,COALESCE(site.name,loc.name) AS location,(SELECT SUM(CASE WHEN l.quantity>l.picked_quantity THEN l.quantity-l.picked_quantity ELSE 0 END) FROM inv_sales_order_line l WHERE l.sales_order_id=d.id AND l.removed_at IS NULL AND l.is_closed=0) AS remaining_quantity'.$from.$where.' ORDER BY d.id DESC LIMIT '.(int) $query->per_page.' OFFSET '.(int) (($query->page - 1) * $query->per_page), $params);
         foreach ($rows as &$row) {
             $row['id'] = (int) $row['id'];
             $row['remaining_quantity'] = (int) $row['remaining_quantity'];
@@ -136,7 +139,7 @@ final class ItemFulfillments
         $history = array_map(static fn ($r) => array_intersect_key($r->payload, array_flip(['created_at', 'before', 'after', 'movement_ids', 'action'])), $this->storage->rows($this->em, ItemFulfillmentRevision::class, ['fulfillment' => $record]));
         $packages = array_map(static fn ($p) => ['id' => $p->id, 'tracking_number' => $p->trackingNumber, 'description' => $p->description, 'weight' => SalesOrderStorage::money($p->weight)], $this->storage->rows($this->em, ItemFulfillmentPackage::class, ['fulfillment' => $record]));
 
-        return ['id' => $record->id, 'number' => $record->number, 'fulfillment_key' => $record->fulfillmentKey, 'status' => $record->status, 'order_id' => $order->id, 'order_number' => $order->number, 'customer' => $record->snapshot['customer_name'] ?? $record->salesOrder->customerName, 'location_id' => $record->location->id, 'location' => $record->location->name, 'warehouse' => $record->location->warehouse?->name, 'fulfillment_date' => $record->fulfillmentDate?->format('Y-m-d'), 'picked_at' => $record->pickedAt?->format(DATE_ATOM), 'packed_at' => $record->packedAt?->format(DATE_ATOM), 'shipped_at' => $record->shippedAt?->format(DATE_ATOM), 'created_at' => $record->createdAt?->format(DATE_ATOM), 'carrier' => $record->carrier, 'tracking_number' => $record->trackingNumber, 'shipping_method' => $record->shippingMethod, 'reference' => $record->reference, 'memo' => $record->memo, 'version' => $record->version, 'edit_token' => self::token($record), 'items' => $items, 'packages' => $packages, 'history' => $history, 'can_edit' => 'voided' !== $record->status, 'total_quantity' => array_sum(array_column($items, 'quantity'))];
+        return ['id' => $record->id, 'number' => $record->number, 'fulfillment_key' => $record->fulfillmentKey, 'status' => $record->status, 'order_id' => $order->id, 'order_number' => $order->number, 'customer' => $record->snapshot['customer_name'] ?? $record->salesOrder->customerName, 'sales_channel' => $record->salesOrder->salesChannel?->name, 'channel_order_number' => $record->salesOrder->channelOrderNumber, 'location_id' => $record->location->id, 'location' => $record->location->name, 'warehouse' => $record->location->warehouse?->name, 'fulfillment_date' => $record->fulfillmentDate?->format('Y-m-d'), 'picked_at' => $record->pickedAt?->format(DATE_ATOM), 'packed_at' => $record->packedAt?->format(DATE_ATOM), 'shipped_at' => $record->shippedAt?->format(DATE_ATOM), 'created_at' => $record->createdAt?->format(DATE_ATOM), 'carrier_id' => $record->carrier?->id, 'carrier' => $record->carrier?->name ?? '', 'tracking_number' => $record->trackingNumber, 'version' => $record->version, 'edit_token' => self::token($record), 'items' => $items, 'packages' => $packages, 'history' => $history, 'can_edit' => 'voided' !== $record->status, 'total_quantity' => array_sum(array_column($items, 'quantity'))];
     }
 
     public function create(int $orderId, array $data): ItemFulfillment
@@ -174,12 +177,13 @@ final class ItemFulfillments
             $record->requestId = $data['request_id'];
             $record->requestHash = $hash;
             $record->fulfillmentKey = (int) $this->em->getConnection()->fetchOne('SELECT COALESCE(MAX(fulfillment_key),0)+1 FROM inv_item_fulfillment WHERE sales_order_id = ?', [$orderId]);
-            $record->snapshot = ['customer_name' => $order->customer?->name ?? $record->salesOrder->customerName, 'customer_address' => $order->details['customer_address'] ?? $record->salesOrder->customerAddress, 'order_number' => $order->number, 'currency' => $record->salesOrder->currencyCode];
+            $record->snapshot = ['customer_name' => $record->salesOrder->customerName, 'customer_address' => $record->salesOrder->customerAddress, 'order_number' => $order->number, 'currency' => $record->salesOrder->currencyCode];
             $this->metadata($record, $data);
             $this->em->persist($record);
             $map = array_column($order->items, null, 'id');
             $seen = [];
             $lines = [];
+            $releasedChanges = [];
             foreach ($data['items'] as $i => $input) {
                 if (!is_array($input) || array_diff(array_keys($input), ['id', 'quantity'])) {
                     throw new UnprocessableEntityHttpException('Unexpected fulfillment line fields.');
@@ -209,6 +213,7 @@ final class ItemFulfillments
                 $line->quantity = $quantity;
                 $line->unitRate = $line->salesOrderLine->rate;
                 $line->legacyQuantity = min($quantity, $this->legacyAvailable($order, $key));
+                $releasedChanges[$key] = $line->legacyQuantity - $quantity;
                 $this->validateStock($line, $quantity - $line->legacyQuantity, null, 'shipped' === $status);
                 $this->em->persist($line);
                 $lines[] = $line;
@@ -228,7 +233,7 @@ final class ItemFulfillments
             $this->setStage($record, $status);
             $this->packages($record, $data);
             $this->em->flush();
-            $this->recalculate($order);
+            $this->recalculate($order, $releasedChanges);
             SalesOrderWorkflow::history($order, 'fulfillment_created', ['fulfillment_id' => $record->id, 'fulfillment_number' => $record->number, 'status' => $status]);
 
             return $record;
@@ -283,12 +288,16 @@ final class ItemFulfillments
                     throw new UnprocessableEntityHttpException('Only existing fulfillment lines can be corrected.');
                 }
             }
+            if (null !== $input && !array_filter($input, static fn (array $row) => $row['quantity'] > 0)) {
+                $status = 'voided';
+            }
             if (in_array($oldStatus, ['picked', 'packed'], true) && in_array($status, ['shipped', 'voided'], true)) {
                 $record->status = $status;
                 $this->em->flush();
             }
             $source = array_column($order->items, null, 'id');
             $movementIds = [];
+            $releasedChanges = [];
             foreach ($lines as $line) {
                 $key = $line->salesOrderLine->lineKey;
                 $old = $line->quantity;
@@ -300,18 +309,25 @@ final class ItemFulfillments
                 if ($quantity > $source[$key]['quantity'] - $other) {
                     throw new UnprocessableEntityHttpException('Fulfillment exceeds ordered quantity. Increase the order quantity first.');
                 }
-                if ('shipped' === $oldStatus && ($source[$key]['shipped_quantity'] ?? 0) + $quantity - $old < ($source[$key]['returned_quantity'] ?? 0)) {
-                    throw new UnprocessableEntityHttpException('Shipped quantity cannot fall below returned quantity.');
+                if ('shipped' === $oldStatus && ($source[$key]['shipped_quantity'] ?? 0) + $quantity - $old < ($source[$key]['historical_restocked_quantity'] ?? 0)) {
+                    throw new UnprocessableEntityHttpException('Shipped quantity cannot fall below the quantity already restocked.');
                 }
                 if ($line->removedAt && $quantity > 0) {
                     throw new UnprocessableEntityHttpException('Removed fulfillment rows cannot be re-added. Create another fulfillment.');
                 }
                 $delta = $quantity - $old;
+                $oldLegacy = $line->legacyQuantity;
+                if ('voided' === $status && 'shipped' === $oldStatus && $old > 0 && !empty($source[$key]['historical_restocked_quantity'])) {
+                    throw new UnprocessableEntityHttpException('This order line has already been restocked. Deleting this fulfillment could restore the same stock twice.');
+                }
                 if ('shipped' === $oldStatus) {
                     if ($delta < 0) {
                         $movement = $this->ledger->move($line->product, $line->location, -$delta, 'return', $order->number, 'Correction of '.$record->number);
                         $movement->salesOrderLine = $line->salesOrderLine;
                         $movement->itemFulfillmentLine = $line;
+                        if ('voided' === $status) {
+                            $movement->details = array_intersect_key($line->trackingDetails, array_flip(['batch', 'serials', 'expires_at']));
+                        }
                         $movementIds[] = $movement->id;
                         $line->legacyQuantity = min($line->legacyQuantity, $quantity);
                     } elseif ($delta > 0) {
@@ -334,6 +350,11 @@ final class ItemFulfillments
                         }$this->consumeLegacy($order, $key, $credit);
                     }
                 }
+                if ('voided' === $status) {
+                    $releasedChanges[$key] = 'shipped' === $oldStatus ? $old : $old - $oldLegacy;
+                } elseif ($delta > 0) {
+                    $releasedChanges[$key] = -max(0, $delta - max(0, $line->legacyQuantity - $oldLegacy));
+                }
                 $line->quantity = $quantity;
                 $line->removedAt = $quantity > 0 ? null : new \DateTimeImmutable();
                 if ('shipped' !== $oldStatus) {
@@ -348,15 +369,16 @@ final class ItemFulfillments
             ++$record->version;
             $this->packages($record, $data);
             $this->em->flush();
-            $this->recalculate($order);
-            SalesOrderWorkflow::history($order, 'fulfillment_corrected', ['fulfillment_id' => $record->id, 'fulfillment_number' => $record->number, 'status' => $status]);
+            $this->recalculate($order, $releasedChanges);
+            $action = 'voided' === $status ? 'fulfillment_voided' : 'fulfillment_corrected';
+            SalesOrderWorkflow::history($order, $action, ['fulfillment_id' => $record->id, 'fulfillment_number' => $record->number, 'status' => $status]);
             $revision = new ItemFulfillmentRevision();
             $revision->fulfillment = $record;
             $revision->version = $record->version;
             $revision->createdAt = new \DateTimeImmutable();
             $revision->requestId = $data['request_id'];
             $revision->requestHash = $hash;
-            $revision->payload = ['action' => 'fulfillment_corrected', 'created_at' => $revision->createdAt->format(DATE_ATOM), 'before' => $before, 'after' => ['status' => $record->status, 'items' => array_map(static fn ($l) => ['id' => $l->salesOrderLine->lineKey, 'quantity' => $l->quantity], $lines)], 'movement_ids' => $movementIds];
+            $revision->payload = ['action' => $action, 'created_at' => $revision->createdAt->format(DATE_ATOM), 'before' => $before, 'after' => ['status' => $record->status, 'items' => array_map(static fn ($l) => ['id' => $l->salesOrderLine->lineKey, 'quantity' => $l->quantity], $lines)], 'movement_ids' => $movementIds];
             $this->em->persist($revision);
 
             return $record;
@@ -392,13 +414,15 @@ final class ItemFulfillments
 
     private function metadata(ItemFulfillment $f, array $data): void
     {
-        foreach (['carrier', 'tracking_number', 'shipping_method', 'reference', 'memo'] as $key) {
-            if (array_key_exists($key, $data)) {
-                $prop = match ($key) {
-                    'tracking_number' => 'trackingNumber','shipping_method' => 'shippingMethod',default => $key,
-                };
-                $f->$prop = $data[$key];
-            }
+        if (isset($data['carrier_id'])) {
+            $f->carrier = 0 === $data['carrier_id'] ? null : ($this->em->find(\App\Entity\Inventory\Carrier::class, $data['carrier_id']) ?? throw new UnprocessableEntityHttpException('Choose an existing carrier.'));
+        } elseif (isset($data['carrier'])) {
+            // Existing shipment endpoints accept a carrier name.
+            $carrierId = CarrierDirectory::resolveName($this->em->getConnection(), $data['carrier']);
+            $f->carrier = null === $carrierId ? null : $this->em->getReference(\App\Entity\Inventory\Carrier::class, $carrierId);
+        }
+        if (isset($data['tracking_number'])) {
+            $f->trackingNumber = trim($data['tracking_number']);
         }
         if (isset($data['fulfillment_date'])) {
             $f->fulfillmentDate = new \DateTimeImmutable($data['fulfillment_date']);
@@ -421,12 +445,13 @@ final class ItemFulfillments
 
     private function packages(ItemFulfillment $f, array $data): void
     {
-        if (!isset($data['packages']) && !isset($data['tracking_number'])) {
+        if (!isset($data['packages'])) {
             return;
         }
         $rows = $this->storage->rows($this->em, ItemFulfillmentPackage::class, ['fulfillment' => $f]);
         $byKey = array_column($rows, null, 'packageKey');
-        $input = $data['packages'] ?? [['tracking_number' => $f->trackingNumber]];
+        $input = $data['packages'];
+        $usesPackageTracking = '' === $f->trackingNumber || $f->trackingNumber === ($byKey[1]->trackingNumber ?? null);
         if (!array_is_list($input)) {
             throw new UnprocessableEntityHttpException('Packages must be a list.');
         }
@@ -442,7 +467,10 @@ final class ItemFulfillments
         }
         foreach ($byKey as $p) {
             $this->em->remove($p);
-        }$f->trackingNumber = $input[0]['tracking_number'] ?? '';
+        }
+        if (!isset($data['tracking_number']) && $usesPackageTracking) {
+            $f->trackingNumber = $input[0]['tracking_number'] ?? '';
+        }
     }
 
     private function legacyAvailable(Document $order, int $key, ?ItemFulfillment $exclude = null): int
@@ -489,7 +517,7 @@ final class ItemFulfillments
         return $movement;
     }
 
-    public function recalculate(Document $order): void
+    public function recalculate(Document $order, array $releasedChanges = []): void
     {
         $counts = $this->em->getConnection()->fetchAllAssociative("SELECT l.line_key, SUM(CASE WHEN f.status IN ('picked','packed','shipped') THEN fl.quantity ELSE 0 END) AS picked, SUM(CASE WHEN f.status IN ('packed','shipped') THEN fl.quantity ELSE 0 END) AS packed, SUM(CASE WHEN f.status='shipped' THEN fl.quantity ELSE 0 END) AS shipped FROM inv_sales_order_line l LEFT JOIN inv_item_fulfillment_line fl ON fl.sales_order_line_id=l.id LEFT JOIN inv_item_fulfillment f ON f.id=fl.fulfillment_id WHERE l.sales_order_id=? GROUP BY l.line_key", [$order->id]);
         $byKey = array_column($counts, null, 'line_key');
@@ -499,6 +527,10 @@ final class ItemFulfillments
             $line['picked_quantity'] = (int) ($row['picked'] ?? 0);
             $line['packed_quantity'] = (int) ($row['packed'] ?? 0);
             $line['shipped_quantity'] = (int) ($row['shipped'] ?? 0);
+            $line['released_quantity'] = max(0, min(
+                ($line['released_quantity'] ?? 0) + ($releasedChanges[$line['id']] ?? 0),
+                $line['quantity'] - $line['picked_quantity'] - ($line['legacy_unshipped_quantity'] ?? 0),
+            ));
             if ($line['shipped_quantity'] < $previous) {
                 unset($line['closed']);
             }
@@ -511,8 +543,8 @@ final class ItemFulfillments
             $groups[$r['fulfillment_id']][] = $trace + ['id' => (int) $r['source_key'], 'quantity' => (int) $r['quantity']];
         }
         $order->details['shipments'] = [];
-        foreach ($this->em->getConnection()->fetchAllAssociative('SELECT * FROM inv_item_fulfillment WHERE sales_order_id=? ORDER BY fulfillment_key', [$order->id]) as $f) {
-            $order->details['shipments'][] = ['fulfillment_id' => (int) $f['id'], 'fulfillment_key' => (int) $f['fulfillment_key'], 'number' => $f['number'], 'status' => $f['status'], 'items' => $groups[$f['id']] ?? [], 'carrier' => $f['carrier'], 'tracking_number' => $f['tracking_number'], 'created_at' => $f['created_at'] ? (new \DateTimeImmutable($f['created_at']))->format(DATE_ATOM) : null];
+        foreach ($this->em->getConnection()->fetchAllAssociative('SELECT f.*, c.name AS carrier FROM inv_item_fulfillment f LEFT JOIN inv_carrier c ON c.id=f.carrier_id WHERE f.sales_order_id=? ORDER BY f.fulfillment_key', [$order->id]) as $f) {
+            $order->details['shipments'][] = ['fulfillment_id' => (int) $f['id'], 'fulfillment_key' => (int) $f['fulfillment_key'], 'number' => $f['number'], 'status' => $f['status'], 'items' => $groups[$f['id']] ?? [], 'carrier' => $f['carrier'] ?? '', 'tracking_number' => $f['tracking_number'], 'created_at' => $f['created_at'] ? (new \DateTimeImmutable($f['created_at']))->format(DATE_ATOM) : null];
         }
         if ('cancelled' !== $order->status) {
             $order->status = SalesOrderWorkflow::status($order->items);

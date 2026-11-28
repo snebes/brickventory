@@ -35,6 +35,8 @@ export function label(key: string): string {
     }
     if (storage[key]) return storage[key]
     if (key === 'vendor_number') return 'Vendor #'
+    if (key === 'channel_order_number') return 'Channel order #'
+    if (key === 'sales_channel' || key === 'sales_channel_id') return 'Sales channel'
     return key
         .replaceAll('_', ' ')
         .replace(/\bid\b/g, 'ID')
@@ -130,7 +132,6 @@ export function canEdit(resource: string, record: InventoryRecord): boolean {
     return ![
         'stock-audits',
         'item-receipts',
-        'order-returns',
         'stock-adjustments',
         'stock-balances',
         'stock-movements',
@@ -178,12 +179,6 @@ export function workflowActions(resource: string, record: InventoryRecord): stri
             )[state] || []
         )
     if (resource === 'stock-audits') return state === 'draft' ? ['complete', 'cancel'] : []
-    if (resource === 'order-returns')
-        return (
-            ({ requested: ['approve', 'cancel'], approved: ['receive', 'cancel'] } as Record<string, string[]>)[
-                state
-            ] || []
-        )
     return []
 }
 
@@ -219,7 +214,6 @@ export function referenceResource(resource: string, key: string): string | undef
     return (
         {
             product_id: 'products',
-            customer_id: 'customers',
             supplier_id: 'suppliers',
             warehouse_id: 'locations',
             category_id: 'categories',

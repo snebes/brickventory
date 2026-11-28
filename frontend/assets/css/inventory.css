@@ -638,6 +638,9 @@ summary {
     gap: 20px;
     margin-bottom: 0;
 }
+.details-grid.sales-order-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .details-grid dt {
     font-size: 11px;
     color: hsl(var(--text-tertiary));
@@ -883,7 +886,8 @@ pre {
         padding: 20px 0 28px;
     }
     .form-grid,
-    .dashboard-grid {
+    .dashboard-grid,
+    .details-grid.sales-order-fields {
         grid-template-columns: minmax(0, 1fr);
     }
     .details-grid {
@@ -1500,15 +1504,6 @@ textarea::placeholder {
     margin-inline-start: 0;
     margin-top: 4px;
 }
-.po-additional {
-    border-top: 1px solid hsl(var(--border-subtle));
-    margin-top: 24px;
-    padding-top: 12px;
-}
-.po-memo {
-    white-space: pre-wrap;
-    margin-top: 24px;
-}
 @media (max-width: 1000px) {
     .po-overview {
         grid-template-columns: 1fr;
@@ -1522,7 +1517,7 @@ textarea::placeholder {
     border-color: hsl(var(--control-border));
     font-weight: 700;
 }
-.purchase-order-page .po-overview h2 {
+:is(.purchase-order-page, .sales-order-page) .po-overview h2 {
     background: hsl(var(--status-info-soft));
     color: hsl(var(--text-primary));
     border-radius: 6px;

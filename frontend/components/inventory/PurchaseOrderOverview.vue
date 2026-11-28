@@ -26,14 +26,6 @@ defineProps<{ record: InventoryRecord }>()
                     <dd>{{ display(record.details?.expected_date, 'expected_date') }}</dd>
                 </div>
                 <div>
-                    <dt>Currency</dt>
-                    <dd>{{ record.details?.currency || '—' }}</dd>
-                </div>
-                <div>
-                    <dt>Terms</dt>
-                    <dd>{{ record.details?.payment_terms || '—' }}</dd>
-                </div>
-                <div>
                     <dt>Location</dt>
                     <dd>
                         <InventoryReference
@@ -44,14 +36,13 @@ defineProps<{ record: InventoryRecord }>()
                     </dd>
                 </div>
             </dl>
-            <p v-if="record.details?.notes" class="po-memo"><strong>Memo</strong><br />{{ record.details.notes }}</p>
         </div>
         <aside class="panel detail-section po-total">
             <h2>Summary</h2>
             <dl>
                 <div v-for="key in ['subtotal', 'discount', 'tax', 'shipping', 'total']" :key="key">
                     <dt>{{ key === 'shipping' ? 'Shipping' : key[0]!.toUpperCase() + key.slice(1) }}</dt>
-                    <dd>{{ displayDecimal(record[key] ?? '—') }} {{ record.details?.currency || '—' }}</dd>
+                    <dd>{{ displayDecimal(record[key] ?? '—') }} {{ record.details?.currency }}</dd>
                 </div>
             </dl>
         </aside>

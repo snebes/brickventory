@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { errorMessage, display } from '~/utils/inventory'
 import type { InventoryRecord } from '~/shared/inventory'
+import InventoryCreatableSelect from './InventoryCreatableSelect.vue'
 const props = defineProps<{ orderId?: number; fulfillmentId?: number }>()
 const api = useInventoryApi(),
     editing = ref(!props.fulfillmentId),
     busy = ref(false),
     error = ref(''),
     stale = ref(false),
-    confirming = ref(false)
+    confirming = ref(false),
+    confirmingDelete = ref(false)
 const {
     data: record,
     error: loadError,
@@ -20,13 +22,12 @@ const {
 const lines = ref<any[]>([]),
     status = ref('shipped'),
     date = ref(''),
-    carrier = ref(''),
-    reference = ref(''),
-    memo = ref(''),
-    method = ref(''),
+    carrierId = ref<number | ''>(''),
+    trackingNumber = ref(''),
     packages = ref<any[]>([])
 let requestId = '',
-    bodyKey = ''
+    bodyKey = '',
+    deleteRequestId = ''
 function edit() {
     const r = record.value!
     lines.value = (r.items || []).map((l) => ({
@@ -35,28 +36,52 @@ function edit() {
     }))
     status.value = r.status || 'shipped'
     date.value = r.fulfillment_date || ''
-    carrier.value = r.carrier || ''
-    reference.value = r.reference || ''
-    memo.value = r.memo || ''
-    method.value = r.shipping_method || ''
+    carrierId.value = r.carrier_id || ''
+    trackingNumber.value = r.tracking_number || ''
     packages.value = (r.packages || []).map((p: any) => ({ ...p }))
     editing.value = true
     error.value = ''
     stale.value = false
     requestId = ''
     bodyKey = ''
+    deleteRequestId = ''
+    confirmingDelete.value = false
 }
 if (record.value) edit()
 if (props.fulfillmentId) editing.value = false
 function cancel() {
     if (props.fulfillmentId) {
+        edit()
         editing.value = false
-        error.value = ''
     } else navigateTo(`/orders/${props.orderId}`)
 }
 async function reload() {
+    const wasEditing = editing.value
     await refresh()
-    if (record.value && !loadError.value) edit()
+    if (record.value && !loadError.value) {
+        edit()
+        editing.value = wasEditing && (!props.fulfillmentId || record.value.can_edit)
+    }
+}
+async function deleteFulfillment() {
+    if (!props.fulfillmentId || !record.value?.can_edit || busy.value || stale.value) return
+    const orderId = record.value.order_id
+    deleteRequestId ||= crypto.randomUUID()
+    busy.value = true
+    error.value = ''
+    try {
+        await api.request(`item-fulfillments/${props.fulfillmentId}`, {
+            method: 'PATCH',
+            body: { status: 'voided', request_id: deleteRequestId, edit_token: record.value.edit_token },
+        })
+        await refreshNuxtData([`detail-orders-${orderId}`, `order-fulfillments-${orderId}`, 'list-orders', 'item-fulfillments'])
+        await navigateTo(`/orders/${orderId}`)
+    } catch (e: any) {
+        error.value = errorMessage(e)
+        stale.value = (e?.statusCode || e?.status || e?.response?.status) === 409
+    } finally {
+        busy.value = false
+    }
 }
 function remove(id: number) {
     lines.value = lines.value.filter((l) => l.id !== id)
@@ -93,10 +118,8 @@ async function save(confirmed = false) {
         items,
         status: voiding ? 'voided' : status.value,
         ...(date.value ? { fulfillment_date: date.value } : {}),
-        carrier: carrier.value,
-        shipping_method: method.value,
-        reference: reference.value,
-        memo: memo.value,
+        carrier_id: carrierId.value || 0,
+        tracking_number: trackingNumber.value,
         packages: packages.value.map((p) => ({
             tracking_number: p.tracking_number || '',
             description: p.description || '',
@@ -150,14 +173,30 @@ useHead({ title: computed(() => `${record.value?.number || 'New item fulfillment
                 </div>
                 <div class="actions">
                     <button v-if="!editing && record.can_edit" @click="edit">Edit fulfillment</button
+                    ><button
+                        v-if="fulfillmentId && !editing && record.can_edit"
+                        type="button"
+                        class="danger"
+                        :disabled="busy || stale"
+                        @click="confirmingDelete = true"
+                    >Delete fulfillment</button
                     ><a
-                        v-if="fulfillmentId"
+                        v-if="fulfillmentId && record.status !== 'voided'"
                         class="button"
                         :href="`/api/inventory/orders/${record.order_id}/shipments/${record.fulfillment_key}/packing-slip`"
                         >Packing slip</a
                     >
                 </div>
             </header>
+            <section v-if="confirmingDelete" class="panel detail-section" role="alert">
+                <h2>Delete {{ record.number }}?</h2>
+                <p v-if="record.status === 'shipped'">Inventory from this fulfillment will be returned to its original location.</p>
+                <p v-else>Inventory reserved by this fulfillment will be released.</p>
+                <button type="button" class="danger" :disabled="busy || stale" @click="deleteFulfillment">
+                    Confirm delete fulfillment
+                </button>
+                <button type="button" :disabled="busy" @click="confirmingDelete = false">Cancel</button>
+            </section>
             <section class="panel detail-section">
                 <dl class="details-grid">
                     <div>
@@ -165,6 +204,14 @@ useHead({ title: computed(() => `${record.value?.number || 'New item fulfillment
                         <dd>
                             <NuxtLink :to="`/orders/${record.order_id || orderId}`">{{ record.order_number }}</NuxtLink>
                         </dd>
+                    </div>
+                    <div v-if="record.sales_channel">
+                        <dt>Sales channel</dt>
+                        <dd>{{ record.sales_channel }}</dd>
+                    </div>
+                    <div v-if="record.channel_order_number">
+                        <dt>Channel order #</dt>
+                        <dd>{{ record.channel_order_number }}</dd>
                     </div>
                     <div>
                         <dt>Customer</dt>
@@ -203,10 +250,19 @@ useHead({ title: computed(() => `${record.value?.number || 'New item fulfillment
                                 type="date"
                                 :required="!fulfillmentId"
                                 :disabled="!editing" /></label
-                        ><label>Carrier<input v-model="carrier" maxlength="255" :disabled="!editing" /></label
-                        ><label>Shipping method<input v-model="method" maxlength="255" :disabled="!editing" /></label
-                        ><label>Reference<input v-model="reference" maxlength="255" :disabled="!editing" /></label
-                        ><label>Memo<textarea v-model="memo" maxlength="4000" :disabled="!editing" /></label>
+                        >
+                        <div class="field">
+                            <label for="fulfillment-carrier">Carrier</label>
+                            <InventoryCreatableSelect
+                                v-if="editing"
+                                id="fulfillment-carrier"
+                                v-model="carrierId"
+                                resource="carriers"
+                                :disabled="busy || stale"
+                            />
+                            <input v-else id="fulfillment-carrier" :value="record.carrier" disabled />
+                        </div>
+                        <label>Tracking number<input v-model="trackingNumber" maxlength="255" :disabled="!editing" /></label>
                     </div>
                     <header class="section-header">
                         <h2>Items</h2>
@@ -281,7 +337,7 @@ useHead({ title: computed(() => `${record.value?.number || 'New item fulfillment
                     <h2>Packages</h2>
                     <div v-for="(p, index) in packages" :key="index" class="form-grid">
                         <label
-                            >Tracking number<input
+                            >Package tracking number<input
                                 v-model="p.tracking_number"
                                 maxlength="255"
                                 :disabled="!editing" /></label

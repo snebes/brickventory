@@ -63,7 +63,8 @@ function syncFulfillments(o) {
             .update(JSON.stringify([o.edit_token, f.status, f.items, f.packages, f.history.length]))
             .digest('hex')
         f.total_quantity = f.items.reduce((n, l) => n + l.quantity, 0)
-        f.tracking_number = f.packages?.[0]?.tracking_number || ''
+        f.tracking_number ??= f.packages?.[0]?.tracking_number || ''
+        f.carrier = records.carriers.find((carrier) => carrier.id === f.carrier_id)?.name || ''
     }
 }
 const token = 'frontend-test-token'
@@ -73,7 +74,8 @@ function reset() {
     records = Object.fromEntries(
         [
             'products',
-            'customers',
+            'sales-channels',
+            'carriers',
             'suppliers',
             'locations',
             'warehouses',
@@ -85,7 +87,6 @@ function reset() {
             'stock-transfers',
             'stock-adjustments',
             'stock-audits',
-            'order-returns',
             'stock-balances',
             'stock-movements',
             'trace-balances',
@@ -105,8 +106,10 @@ function reset() {
             created_at: now,
         },
     ]
-    records.customers = [
-        { id: 1, name: 'Acme customer', code: 'ACME', email: 'customer@example.com', is_active: true, details: {} },
+    records['sales-channels'] = [
+        { id: 1, name: 'Amazon', is_active: true, is_selectable: true, created_at: now },
+        { id: 2, name: 'BrickLink', is_active: true, is_selectable: true, created_at: now },
+        { id: 3, name: 'Retired market', is_active: false, is_selectable: false, created_at: now },
     ]
     records.suppliers = [
         { id: 1, name: 'Brick supply', code: 'SUP', email: 'supplier@example.com', is_active: true, details: {} },
@@ -535,6 +538,8 @@ createServer(async (req, res) => {
                     order_id: o.id,
                     order_number: o.number,
                     customer: o.details.customer_name,
+                    sales_channel: o.sales_channel,
+                    channel_order_number: o.channel_order_number,
                     location: 'Bin A',
                     warehouse: 'Main warehouse',
                     edit_token: o.edit_token,
@@ -551,7 +556,10 @@ createServer(async (req, res) => {
                 },
             })
         if (req.method === 'GET') {
-            const data = records['item-fulfillments'].filter((f) => f.order_id === o.id)
+            const status = url.searchParams.get('status')
+            const data = records['item-fulfillments'].filter(
+                (f) => f.order_id === o.id && (status ? f.status === status : f.status !== 'voided'),
+            )
             return json(200, { data, meta: { total: data.length, current_page: 1, per_page: 25 } })
         }
         if (body.edit_token !== o.edit_token)
@@ -563,6 +571,8 @@ createServer(async (req, res) => {
             order_number: o.number,
             fulfillment_key: (o.details.shipments || []).length + 1,
             customer: o.details.customer_name,
+            sales_channel: o.sales_channel,
+            channel_order_number: o.channel_order_number,
             location: 'Bin A',
             can_edit: true,
             history: [],
@@ -585,7 +595,7 @@ createServer(async (req, res) => {
         if (!id) {
             const data = records[resource].filter(
                 (f) =>
-                    (!url.searchParams.get('status') || f.status === url.searchParams.get('status')) &&
+                    (url.searchParams.get('status') ? f.status === url.searchParams.get('status') : f.status !== 'voided') &&
                     JSON.stringify(f)
                         .toLowerCase()
                         .includes((url.searchParams.get('search') || '').toLowerCase()),
@@ -604,7 +614,11 @@ createServer(async (req, res) => {
                 f.items = body.items
                     .filter((l) => l.quantity > 0)
                     .map((l) => ({ ...old.find((r) => r.id === l.id), ...l }))
-            if (!f.items.length) f.status = 'voided'
+            if (f.status === 'voided' || !f.items.length) {
+                f.items = []
+                f.status = 'voided'
+                f.can_edit = false
+            }
             f.history.push({ created_at: '2026-11-20', before, after: { status: f.status }, movement_ids: [1] })
             syncFulfillments(records.orders.find((o) => o.id === f.order_id))
         }
@@ -909,14 +923,24 @@ createServer(async (req, res) => {
         if (id) {
             const row = records[resource].find((record) => record.id === Number(id))
             if (!row) return json(404, { message: 'Record not found.' })
-            if (resource === 'orders')
-                return json(200, { data: { ...row, stock_location_id: records.locations.find((l) => l.id === row.details.location_id)?.warehouse_id || null } })
+            if (resource === 'orders') {
+                const location = records.locations.find((l) => l.id === row.details.location_id)
+                return json(200, {
+                    data: {
+                        ...row,
+                        stock_location_id: location?.warehouse_id || null,
+                        stock_location: location?.warehouse_name || null,
+                        amount_paid: row.amount_paid || '0.00',
+                        balance_due: (Number(row.total || 0) - Number(row.amount_paid || 0)).toFixed(2),
+                    },
+                })
+            }
             if (resource === 'purchase-orders')
                 return json(200, { data: { ...row, stock_location_id: row.warehouse_id } })
             return json(200, { data: row })
         }
         let data = records[resource]
-        if (url.searchParams.get('selectable') === 'true' && ['warehouses', 'locations'].includes(resource))
+        if (url.searchParams.get('selectable') === 'true' && ['warehouses', 'locations', 'sales-channels'].includes(resource))
             data = data.filter((row) => row.is_active !== false)
         if (resource === 'locations' && url.searchParams.has('warehouse_id'))
             data = data.filter((row) => row.warehouse_id === Number(url.searchParams.get('warehouse_id')))
@@ -924,9 +948,7 @@ createServer(async (req, res) => {
             data = data.map((o) => ({
                 ...o,
                 order_date: o.details.order_date || o.created_at.slice(0, 10),
-                customer_reference: o.details.customer_reference || '',
-                customer_name:
-                    o.details.customer_name || records.customers.find((c) => c.id === o.customer_id)?.name || '',
+                customer_name: o.details.customer_name || '',
             }))
         if (url.searchParams.get('search')) {
             const search = url.searchParams.get('search').toLowerCase()
@@ -952,7 +974,7 @@ createServer(async (req, res) => {
         if (resource === 'orders') {
             const field = url.searchParams.get('sort_by') || 'order_date',
                 direction = url.searchParams.get('sort_dir') === 'asc' ? 1 : -1
-            const value = (o) => (field === 'customer_id' ? o.customer_name : o[field])
+            const value = (o) => o[field]
             data = [...data].sort(
                 (a, b) =>
                     direction *
@@ -982,8 +1004,30 @@ createServer(async (req, res) => {
             return json(409, { message: 'Vendor # already exists for this vendor. Enter a different number.' })
         body.vendor_number = reference
     }
+    if (resource === 'orders' && req.method === 'POST' && !id) {
+        if ('customer_id' in body) return json(422, { message: 'Unsupported fields: customer_id' })
+        const channel = records['sales-channels'].find((row) => row.id === body.sales_channel_id)
+        if (!body.sales_channel_id) return json(422, { message: 'Choose a sales channel.' })
+        if (!channel) return json(404, { message: 'Record not found.' })
+        if (!channel.is_active) return json(422, { message: 'Choose an active sales channel.' })
+        if (!String(body.customer_name || '').trim())
+            return json(422, { message: 'Enter the customer name for this order.' })
+        const number = String(body.channel_order_number || '').trim() || null
+        const duplicate =
+            number &&
+            records.orders.find(
+                (row) =>
+                    row.sales_channel_id === channel.id && row.channel_order_number?.toLowerCase() === number.toLowerCase(),
+            )
+        if (duplicate)
+            return json(409, {
+                message: `Channel order # ${number} already exists for ${channel.name} on sales order ${duplicate.number}.`,
+            })
+        body.channel_order_number = number
+        body.sales_channel = channel.name
+    }
     if (req.method === 'POST' && !id) {
-        const doc = ['orders', 'purchase-orders', 'stock-transfers', 'stock-audits', 'order-returns'].includes(resource)
+        const doc = ['orders', 'purchase-orders', 'stock-transfers', 'stock-audits'].includes(resource)
         const nextId = records[resource].length ? Math.max(...records[resource].map((row) => row.id)) + 1 : 1
         const items = (body.items || []).map((line, index) => ({
             ...line,
@@ -1011,11 +1055,9 @@ createServer(async (req, res) => {
                       status:
                           resource === 'orders'
                               ? 'pending_fulfillment'
-                              : resource === 'order-returns'
-                                ? 'requested'
-                                : resource === 'purchase-orders'
-                                  ? 'pending_receipt'
-                                  : 'draft',
+                              : resource === 'purchase-orders'
+                                ? 'pending_receipt'
+                                : 'draft',
                       subtotal: items.reduce((sum, l) => sum + Number(l.line_amount), 0).toFixed(2),
                       discount: '0.00',
                       total: (
@@ -1119,10 +1161,13 @@ createServer(async (req, res) => {
                 sku: records.products.find((p) => p.id === l.product_id)?.sku,
                 name: records.products.find((p) => p.id === l.product_id)?.name,
             }))
-        Object.assign(
-            record.details,
-            Object.fromEntries(Object.entries(body).filter(([k]) => !['items', 'edit_token'].includes(k))),
-        )
+        if ('customer_id' in body) return json(422, { message: 'Unsupported fields: customer_id' })
+        const changes = Object.fromEntries(Object.entries(body).filter(([k]) => !['items', 'edit_token'].includes(k)))
+        if ('channel_order_number' in changes) changes.channel_order_number = String(changes.channel_order_number).trim() || null
+        if (changes.sales_channel_id)
+            changes.sales_channel = records['sales-channels'].find((row) => row.id === changes.sales_channel_id)?.name
+        Object.assign(record.details, changes)
+        Object.assign(record, changes)
         record.edit_token = poToken(record)
         return json(200, { data: record })
     }

@@ -8,12 +8,14 @@ use App\Entity\Inventory\Document;
 use App\Entity\Inventory\ItemFulfillment;
 use App\Entity\Inventory\Location;
 use App\Entity\Inventory\Product;
+use App\Entity\Inventory\SalesChannel;
 use App\Entity\Inventory\SalesOrder;
 use App\Entity\Inventory\SalesOrderEvent;
 use App\Entity\Inventory\SalesOrderLine;
 use App\Entity\Inventory\SalesOrderPayment;
 use App\Inventory\DecimalAmount;
 use App\Inventory\DocumentTotals;
+use App\Inventory\SalesChannelOrderNumber;
 use Brick\Math\BigDecimal;
 use Doctrine\Bundle\DoctrineBundle\Attribute\AsDoctrineListener;
 use Doctrine\DBAL\LockMode;
@@ -116,20 +118,22 @@ final class SalesOrderStorage
         if (!$h) {
             return;
         } // Transitional legacy record: backfill owns conversion.
-        $order->customer = $h->customer;
         $order->setSalesOrderVersion($h->version);
         $details = $h->extraDetails;
         $fields = $details['_fields'] ?? [];
         unset($details['_fields']);
-        $values = ['customer_id' => $h->customer?->id, 'customer_name' => $h->customerName, 'customer_email' => $h->customerEmail, 'customer_address' => $h->customerAddress, 'customer_reference' => $h->customerReference, 'location_id' => $h->location->id, 'currency' => $h->currencyCode, 'order_date' => $h->orderDate?->format('Y-m-d'), 'expected_ship_date' => $h->expectedShipDate?->format('Y-m-d'), 'payment_terms' => $h->paymentTerms, 'notes' => $h->memo, 'tax' => self::money($h->taxAmount), 'shipping' => self::money($h->shippingAmount), 'discount_type' => $h->discountType, 'discount_value' => self::money($h->discountValue)];
+        $values = ['customer_name' => $h->customerName, 'customer_email' => $h->customerEmail, 'customer_address' => $h->customerAddress, 'location_id' => $h->location->id, 'currency' => $h->currencyCode, 'order_date' => $h->orderDate?->format('Y-m-d'), 'tax' => self::money($h->taxAmount), 'shipping' => self::money($h->shippingAmount), 'discount_value' => self::money($h->discountValue)];
         foreach ($fields as $field) {
             if (array_key_exists($field, $values)) {
                 $details[$field] = $values[$field];
             }
         }
+        $details['discount_value'] = self::money($h->discountValue);
         $details['customer_name'] = $h->customerName;
         $details['customer_email'] = $h->customerEmail;
         $details['customer_address'] = $h->customerAddress;
+        $details['sales_channel_id'] = $h->salesChannel?->id;
+        $details['channel_order_number'] = $h->channelOrderNumber;
         $details['location_id'] = $h->location->id;
         $details['next_line_id'] = $h->nextLineKey;
         $details['stock_mode'] = $h->stockMode;
@@ -139,7 +143,7 @@ final class SalesOrderStorage
         $order->items = [];
         foreach ($rows as $line) {
             if (!$line->removedAt) {
-                $item = $line->trackingDetails + ['id' => $line->lineKey, 'product_id' => $line->product->id, 'sku' => $line->skuSnapshot, 'name' => $line->nameSnapshot, 'quantity' => $line->quantity, 'unit_price' => self::money($line->rate), 'tax' => self::money($line->taxAmount), 'discount_type' => $line->discountType, 'discount_value' => self::money($line->discountValue), 'picked_quantity' => $line->pickedQuantity, 'packed_quantity' => $line->packedQuantity, 'shipped_quantity' => $line->shippedQuantity, 'returned_quantity' => $line->returnedQuantity, 'legacy_unshipped_quantity' => $line->legacyUnshippedQuantity];
+                $item = $line->trackingDetails + ['id' => $line->lineKey, 'product_id' => $line->product->id, 'sku' => $line->skuSnapshot, 'name' => $line->nameSnapshot, 'quantity' => $line->quantity, 'unit_price' => self::money($line->rate), 'tax' => self::money($line->taxAmount), 'discount_type' => $line->discountType, 'discount_value' => self::money($line->discountValue), 'picked_quantity' => $line->pickedQuantity, 'packed_quantity' => $line->packedQuantity, 'shipped_quantity' => $line->shippedQuantity, 'legacy_unshipped_quantity' => $line->legacyUnshippedQuantity, 'released_quantity' => $line->releasedQuantity];
                 if ($line->isClosed) {
                     $item['closed'] = true;
                 }
@@ -155,7 +159,7 @@ final class SalesOrderStorage
         // Bounded to this order, with one query for all fulfillment lines. No global shipment scan.
         $db = $em->getConnection();
         $suffix = $db->isTransactionActive() && $db->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform ? ' FOR UPDATE' : '';
-        $fulfillments = $db->fetchAllAssociative('SELECT * FROM inv_item_fulfillment WHERE sales_order_id = ? ORDER BY fulfillment_key'.$suffix, [$order->id]);
+        $fulfillments = $db->fetchAllAssociative('SELECT f.*, c.name AS carrier FROM inv_item_fulfillment f LEFT JOIN inv_carrier c ON c.id=f.carrier_id WHERE f.sales_order_id = ? ORDER BY f.fulfillment_key'.$suffix, [$order->id]);
         $grouped = [];
         if ($fulfillments) {
             foreach ($db->fetchAllAssociative('SELECT f.*, l.line_key AS source_key FROM inv_item_fulfillment_line f JOIN inv_sales_order_line l ON l.id = f.sales_order_line_id WHERE f.sales_order_id = ? ORDER BY f.fulfillment_id, f.position, f.id'.$suffix, [$order->id]) as $line) {
@@ -167,7 +171,7 @@ final class SalesOrderStorage
             }
         }
         foreach ($fulfillments as $f) {
-            $details['shipments'][] = ['fulfillment_id' => (int) $f['id'], 'fulfillment_key' => (int) $f['fulfillment_key'], 'number' => $f['number'], 'status' => $f['status'], 'items' => $grouped[$f['id']] ?? [], 'carrier' => $f['carrier'], 'tracking_number' => $f['tracking_number'], 'created_at' => $f['created_at'] ? (new \DateTimeImmutable($f['created_at']))->format(DATE_ATOM) : null];
+            $details['shipments'][] = ['fulfillment_id' => (int) $f['id'], 'fulfillment_key' => (int) $f['fulfillment_key'], 'number' => $f['number'], 'status' => $f['status'], 'items' => $grouped[$f['id']] ?? [], 'carrier' => $f['carrier'] ?? '', 'tracking_number' => $f['tracking_number'], 'created_at' => $f['created_at'] ? (new \DateTimeImmutable($f['created_at']))->format(DATE_ATOM) : null];
         }
         $order->details = $details;
         $this->states[$order] = $this->fingerprint($order);
@@ -208,28 +212,26 @@ final class SalesOrderStorage
             $this->headers[$order] = $h;
             $em->persist($h);
         }
-        $h->customer = $order->customer;
         $h->location = $em->getReference(Location::class, $order->details['location_id']);
-        $h->customerName = $order->details['customer_name'] ?? $order->customer?->name ?? '';
-        $h->customerEmail = $order->details['customer_email'] ?? $order->customer?->email ?? '';
-        $h->customerAddress = $order->details['customer_address'] ?? $order->customer?->details['shipping_address'] ?? '';
-        $h->customerReference = $order->details['customer_reference'] ?? '';
+        // Customer details are a transaction snapshot; never read them from a customer record.
+        $h->customerName = $order->details['customer_name'] ?? '';
+        $h->customerEmail = $order->details['customer_email'] ?? '';
+        $h->customerAddress = $order->details['customer_address'] ?? '';
+        $h->salesChannel = isset($order->details['sales_channel_id']) ? $em->getReference(SalesChannel::class, $order->details['sales_channel_id']) : null;
+        $h->channelOrderNumber = $order->details['channel_order_number'] ?? null;
+        $h->channelOrderKey = SalesChannelOrderNumber::key($h->channelOrderNumber);
         $h->currencyCode = $order->details['currency'] ?? null;
-        $h->memo = $order->details['notes'] ?? '';
-        $h->paymentTerms = $order->details['payment_terms'] ?? '';
         $h->orderDate = !empty($order->details['order_date']) ? new \DateTimeImmutable($order->details['order_date']) : $order->createdAt->setTime(0, 0);
-        $h->expectedShipDate = !empty($order->details['expected_ship_date']) ? new \DateTimeImmutable($order->details['expected_ship_date']) : null;
         $h->stockMode = $order->details['stock_mode'] ?? $h->stockMode;
         foreach (['taxAmount' => 'tax', 'shippingAmount' => 'shipping', 'discountValue' => 'discount_value'] as $prop => $key) {
             $h->$prop = $order->details[$key] ?? '0';
         }
-        $h->discountType = $order->details['discount_type'] ?? 'fixed';
         $totals = $this->totals->calculate($order->items, $order->details);
         foreach (['subtotal' => 'subtotal', 'discountTotal' => 'discount', 'taxTotal' => 'tax', 'total' => 'total'] as $prop => $key) {
             $h->$prop = $totals[$key];
         }
-        $core = ['customer_id', 'customer_name', 'customer_email', 'customer_address', 'customer_reference', 'location_id', 'currency', 'order_date', 'expected_ship_date', 'payment_terms', 'notes', 'tax', 'shipping', 'discount_type', 'discount_value'];
-        $h->extraDetails = array_diff_key($order->details, array_flip([...$core, 'next_line_id', 'stock_mode', 'shipments', 'payments', 'sales_history', 'storage_history']));
+        $core = ['customer_name', 'customer_email', 'customer_address', 'location_id', 'currency', 'order_date', 'tax', 'shipping', 'discount_value'];
+        $h->extraDetails = array_diff_key($order->details, array_flip([...$core, 'sales_channel_id', 'channel_order_number', 'next_line_id', 'stock_mode', 'shipments', 'payments', 'sales_history', 'storage_history']));
         $h->extraDetails['_fields'] = array_values(array_intersect(array_keys($order->details), $core));
         $h->nextLineKey = max($order->details['next_line_id'] ?? 1, max([0, ...array_column($order->items, 'id')]) + 1);
         if (!$new) {
@@ -263,12 +265,12 @@ final class SalesOrderStorage
             $line->discountType = $item['discount_type'] ?? 'fixed';
             $line->discountValue = $item['discount_value'] ?? '0';
             $line->amount = DecimalAmount::value(BigDecimal::of($line->rate)->multipliedBy($line->quantity));
-            foreach (['pickedQuantity' => 'picked_quantity', 'packedQuantity' => 'packed_quantity', 'shippedQuantity' => 'shipped_quantity', 'returnedQuantity' => 'returned_quantity', 'legacyUnshippedQuantity' => 'legacy_unshipped_quantity'] as $prop => $field) {
+            foreach (['pickedQuantity' => 'picked_quantity', 'packedQuantity' => 'packed_quantity', 'shippedQuantity' => 'shipped_quantity', 'legacyUnshippedQuantity' => 'legacy_unshipped_quantity', 'releasedQuantity' => 'released_quantity'] as $prop => $field) {
                 $line->$prop = $item[$field] ?? 0;
             }
             $line->isClosed = !empty($item['closed']);
             $line->removedAt = null;
-            $line->trackingDetails = array_diff_key($item, array_flip(['id', 'product_id', 'product_variant_id', 'sku', 'name', 'quantity', 'unit_price', 'tax', 'discount_type', 'discount_value', 'picked_quantity', 'packed_quantity', 'shipped_quantity', 'returned_quantity', 'legacy_unshipped_quantity', 'closed']));
+            $line->trackingDetails = array_diff_key($item, array_flip(['id', 'product_id', 'product_variant_id', 'sku', 'name', 'quantity', 'unit_price', 'tax', 'discount_type', 'discount_value', 'picked_quantity', 'packed_quantity', 'shipped_quantity', 'legacy_unshipped_quantity', 'released_quantity', 'closed']));
             $order->items[$position]['sku'] = $line->skuSnapshot;
             $order->items[$position]['name'] = $line->nameSnapshot;
             $em->persist($line);
@@ -343,6 +345,6 @@ final class SalesOrderStorage
 
     private function fingerprint(Document $order): string
     {
-        return hash('sha256', serialize([$order->status, $order->customer?->id, $order->items, $order->details]));
+        return hash('sha256', serialize([$order->status, $order->items, $order->details]));
     }
 }

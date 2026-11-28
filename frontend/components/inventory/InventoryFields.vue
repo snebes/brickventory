@@ -2,7 +2,6 @@
 import type { Field } from '~/shared/inventory'
 import InventoryMoneyInput from './InventoryMoneyInput.vue'
 import InventorySelect from './InventorySelect.vue'
-import InventoryCustomerSelect from './InventoryCustomerSelect.vue'
 defineProps<{ fields: Field[]; modelValue: Record<string, any>; disabled?: boolean; locked?: string[] }>()
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>] }>()
 function update(values: Record<string, any>, key: string, value: any) {
@@ -20,18 +19,15 @@ function update(values: Record<string, any>, key: string, value: any) {
                 checkbox: field.type === 'checkbox',
             }"
         >
-            <label :for="`field-${field.key}`">{{ field.label }}<span v-if="field.required"> *</span></label
-            ><InventoryVendorSelect
-                v-if="field.resource === 'suppliers'"
+            <label :for="`field-${field.key}`">{{ field.label }}{{ field.required ? ' *' : '' }}</label
+            ><InventoryCreatableSelect
+                v-if="field.resource === 'suppliers' || field.resource === 'sales-channels'"
+                :resource="field.resource"
                 :id="`field-${field.key}`"
                 :model-value="modelValue[field.key]"
                 :required="field.required"
                 :disabled="disabled || locked?.includes(field.key)"
                 @update:model-value="update(modelValue, field.key, $event)"
-            /><InventoryCustomerSelect
-                v-else-if="field.resource === 'customers' && field.type === 'combobox'"
-                :id="`field-${field.key}`" :model-value="modelValue[field.key]" :required="field.required"
-                :disabled="disabled || locked?.includes(field.key)" @update:model-value="update(modelValue, field.key, $event)"
             /><InventorySelect
                 v-else-if="field.resource"
                 :id="`field-${field.key}`"

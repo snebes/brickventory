@@ -8,8 +8,7 @@ use Doctrine\ORM\Mapping as ORM;
 
 #[ORM\Entity]
 #[ORM\Table(name: 'inv_sales_order')]
-#[ORM\Index(name: 'inv_so_customer_date', columns: ['customer_id', 'order_date', 'document_id'])]
-#[ORM\Index(name: 'inv_so_location_date', columns: ['location_id', 'expected_ship_date', 'document_id'])]
+#[ORM\UniqueConstraint(name: 'inv_so_channel_order_unique', columns: ['sales_channel_id', 'channel_order_key'])]
 class SalesOrder
 {
     #[ORM\Id]
@@ -17,9 +16,17 @@ class SalesOrder
     #[ORM\JoinColumn(nullable: false, onDelete: 'RESTRICT')]
     public Document $document;
 
-    #[ORM\ManyToOne(targetEntity: Customer::class)]
+    /** NULL only for orders created before sales channels existed. */
+    #[ORM\ManyToOne(targetEntity: SalesChannel::class)]
     #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
-    public ?Customer $customer = null;
+    public ?SalesChannel $salesChannel = null;
+
+    #[ORM\Column(length: 255, nullable: true)]
+    public ?string $channelOrderNumber = null;
+
+    /** Case-insensitive uniqueness key; NULL when the Channel Order # is blank. */
+    #[ORM\Column(length: 64, nullable: true)]
+    public ?string $channelOrderKey = null;
 
     #[ORM\ManyToOne(targetEntity: Location::class)]
     #[ORM\JoinColumn(nullable: false, onDelete: 'RESTRICT')]
@@ -34,23 +41,11 @@ class SalesOrder
     #[ORM\Column(type: 'text')]
     public string $customerAddress = '';
 
-    #[ORM\Column(type: 'string', length: 255)]
-    public string $customerReference = '';
-
     #[ORM\Column(type: 'date_immutable', nullable: true)]
     public ?\DateTimeImmutable $orderDate = null;
 
-    #[ORM\Column(type: 'date_immutable', nullable: true)]
-    public ?\DateTimeImmutable $expectedShipDate = null;
-
     #[ORM\Column(length: 3, nullable: true)]
     public ?string $currencyCode = null;
-
-    #[ORM\Column(type: 'string', length: 255)]
-    public string $paymentTerms = '';
-
-    #[ORM\Column(type: 'text')]
-    public string $memo = '';
 
     #[ORM\Column(type: 'string', length: 30)]
     public string $stockMode = 'shipment';
@@ -63,9 +58,6 @@ class SalesOrder
 
     #[ORM\Column(type: 'decimal', precision: 14, scale: 4)]
     public string $discountValue = '0.0000';
-
-    #[ORM\Column(type: 'string', length: 10)]
-    public string $discountType = 'fixed';
 
     #[ORM\Column(type: 'decimal', precision: 38, scale: 4)]
     public string $subtotal = '0.0000';

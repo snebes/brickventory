@@ -17,7 +17,7 @@ final class Version20261120160000 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        $this->addSql('CREATE VIEW inv_product_warehouse_inventory AS '.InventoryBuckets::selectSql($this->connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\SQLitePlatform));
+        $this->addSql('CREATE VIEW inv_product_warehouse_inventory AS '.InventoryBuckets::selectSql($this->connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\SQLitePlatform, false));
     }
 
     public function down(Schema $schema): void
