@@ -79,7 +79,6 @@ function reset() {
             'suppliers',
             'locations',
             'warehouses',
-            'categories',
             'orders',
             'purchase-orders',
             'item-receipts',
@@ -118,7 +117,6 @@ function reset() {
         { id: 1, name: 'Main bin', code: 'A', warehouse_id: 1, warehouse_name: 'Main warehouse', details: {} },
         { id: 2, name: 'Receiving bin', code: 'B', warehouse_id: 1, warehouse_name: 'Main warehouse', details: {} },
     ]
-    records.categories = [{ id: 1, name: 'Bricks', details: {} }]
     records.warehouses = [{ id: 1, name: 'Main warehouse', details: {} }, { id: 2, name: 'Secondary location', details: {} }]
     users = [{ id: 1, name: 'Test Administrator', email: 'admin@example.test', password: 'Browser test passphrase', admin: true, mustChangePassword: false }]
     sessions = new Map()
@@ -143,12 +141,10 @@ function saveReceipt(po, body) {
             sku: product.sku,
             name: product.name,
             unit_cost: original.unit_price,
-            location: po.details.receiving_bin_id
-                ? records.locations.find((b) => b.id === po.details.receiving_bin_id)?.name
-                : po.details.warehouse_id
+            location: po.details.warehouse_id
                   ? 'Receiving'
                 : records.locations.find((l) => l.id === line.receiving_location_id)?.name,
-            receiving_location_id: po.details.receiving_bin_id || (po.details.warehouse_id
+            receiving_location_id: (po.details.warehouse_id
                 ? 1000 + po.details.warehouse_id
                 : line.receiving_location_id),
         }
@@ -450,10 +446,40 @@ createServer(async (req, res) => {
                     Number(p.price) +
                         (body.type === 'fixed' ? Number(body.value) : (Number(p.price) * Number(body.value)) / 100),
                 ).toFixed(2)
-        if (action === 'category')
-            for (const p of records.products.filter((p) => body.ids.includes(p.id))) p.category_id = body.category_id
         if (action === 'delete') records.products = records.products.filter((p) => !body.ids.includes(p.id))
         return json(200, { data: { affected: body.ids.length } })
+    }
+    if (resource === 'products' && action === 'related-records' && req.method === 'GET') {
+        const productId = Number(id)
+        if (!records.products.some((product) => product.id === productId))
+            return json(404, { message: 'Product not found.' })
+        const page = Number(url.searchParams.get('page') || 1)
+        const limit = Number(url.searchParams.get('per_page') || 25)
+        const rows = [
+            'orders', 'purchase-orders', 'stock-adjustments', 'stock-audits', 'stock-transfers', 'item-fulfillments', 'item-receipts',
+        ].flatMap((type) => records[type]
+            .filter((record) => type === 'stock-adjustments'
+                ? record.product_id === productId
+                : record.status !== 'voided' && record.items?.some((line) => line.product_id === productId))
+            .map((record) => ({
+                resource: type,
+                id: record.id,
+                number: record.number || null,
+                status: record.status || null,
+                quantity: type === 'stock-adjustments' ? record.quantity : record.items
+                    .filter((line) => line.product_id === productId)
+                    .reduce((sum, line) => sum + (
+                        ['orders', 'item-fulfillments'].includes(type) ? -line.quantity
+                            : type === 'stock-audits' ? line.quantity - (line.expected_quantity ?? line.quantity)
+                              : line.quantity
+                    ), 0),
+                date: (record.order_date || record.fulfillment_date || record.received_date || record.created_at).slice(0, 10),
+            })))
+            .sort((a, b) => b.date.localeCompare(a.date) || a.resource.localeCompare(b.resource) || b.id - a.id)
+        return json(200, {
+            data: rows.slice((page - 1) * limit, page * limit),
+            meta: { total: rows.length, current_page: page, per_page: limit },
+        })
     }
     if (resource === 'products' && action === 'warehouse-levels') {
         if (req.method === 'PUT')
@@ -778,7 +804,6 @@ createServer(async (req, res) => {
             min_stock: 5,
             total_value: '2.50',
             cost_value: '1.00',
-            category: 'Bricks',
         }
         return json(200, {
             data: {
@@ -788,7 +813,6 @@ createServer(async (req, res) => {
                 stats: {
                     totalProducts: 1,
                     lowStockProducts: 1,
-                    categories: 1,
                     locations: 2,
                     totalOrders: records.orders.length,
                     pendingOrders: records.orders.filter((row) => row.status === 'pending').length,
@@ -821,7 +845,6 @@ createServer(async (req, res) => {
                 ],
                 recentOrders: [],
                 recentPurchaseOrders: [],
-                stockByCategory: [{ id: 1, name: 'Bricks', count: 1, value: '2.50' }],
                 stockMovements: [{ date, inbound: 3, outbound: 1, total: 2 }],
                 recentActivity: [],
             },
@@ -859,7 +882,6 @@ createServer(async (req, res) => {
                     received_date: '2026-11-18',
                     warehouse_id: po.details.warehouse_id,
                     warehouse: records.warehouses.find((w) => w.id === po.details.warehouse_id)?.name,
-                    receiving_bin: records.locations.find((b) => b.id === po.details.receiving_bin_id)?.name || 'Receiving',
                     items: po.items
                         .filter((line) => !line.closed && line.quantity > line.received_quantity)
                         .map((line) => {
@@ -919,6 +941,7 @@ createServer(async (req, res) => {
             for (const row of records[resource]) {
                 row.edit_token = poToken(row)
                 row.warehouse_id = row.details.warehouse_id || null
+                row.order_date = row.details.order_date || row.created_at.slice(0, 10)
             }
         if (id) {
             const row = records[resource].find((record) => record.id === Number(id))
@@ -928,6 +951,14 @@ createServer(async (req, res) => {
                 return json(200, {
                     data: {
                         ...row,
+                        items: row.items.map((line) => ({
+                            ...line,
+                            committed_quantity: line.closed || row.status === 'cancelled' ? 0 : Math.max(
+                                0,
+                                Math.min(line.quantity - (line.shipped_quantity || 0),
+                                    records.products.find((product) => product.id === line.product_id)?.stock ?? 0),
+                            ),
+                        })),
                         stock_location_id: location?.warehouse_id || null,
                         stock_location: location?.warehouse_name || null,
                         amount_paid: row.amount_paid || '0.00',
@@ -937,6 +968,8 @@ createServer(async (req, res) => {
             }
             if (resource === 'purchase-orders')
                 return json(200, { data: { ...row, stock_location_id: row.warehouse_id } })
+            if (resource === 'stock-audits')
+                return json(200, { data: { ...row, can_delete: ['draft', 'cancelled', 'completed'].includes(row.status) } })
             return json(200, { data: row })
         }
         let data = records[resource]
@@ -971,14 +1004,19 @@ createServer(async (req, res) => {
                         : String(a[field] || '').localeCompare(String(b[field] || ''))) || a.id - b.id),
             )
         }
-        if (resource === 'orders') {
+        if (resource === 'purchase-orders') {
+            const from = url.searchParams.get('date_from'),
+                to = url.searchParams.get('date_to')
+            data = data.filter((row) => (!from || row.order_date >= from) && (!to || row.order_date <= to))
+        }
+        if (['orders', 'purchase-orders'].includes(resource)) {
             const field = url.searchParams.get('sort_by') || 'order_date',
                 direction = url.searchParams.get('sort_dir') === 'asc' ? 1 : -1
             const value = (o) => o[field]
             data = [...data].sort(
                 (a, b) =>
                     direction *
-                    ((field === 'total'
+                    ((['id', 'total'].includes(field)
                         ? Number(value(a)) - Number(value(b))
                         : String(value(a) || '').localeCompare(String(value(b) || ''))) || a.id - b.id),
             )
@@ -1048,7 +1086,6 @@ createServer(async (req, res) => {
         const record = {
             ...body,
             id: nextId,
-            ...(resource === 'purchase-orders' ? { receiving_bin_id: body.receiving_bin_id || null } : {}),
             ...(doc
                 ? {
                       number: `${resource.toUpperCase()}-${nextId}`,
@@ -1225,7 +1262,9 @@ createServer(async (req, res) => {
         return res.end()
     }
     if (req.method === 'POST' && action) {
-        if (['email', 'email-invoice'].includes(action)) return json(202, { message: 'Document queued for delivery.' })
+        if (action === 'email' && resource === 'purchase-orders')
+            return json(202, { message: 'Document queued for delivery.' })
+        if (['email', 'email-invoice'].includes(action)) return json(404, { message: 'Route not found.' })
         if (action === 'receive' && resource === 'purchase-orders') {
             if (
                 body.items.some(

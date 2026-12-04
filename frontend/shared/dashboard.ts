@@ -11,7 +11,6 @@ export interface DashboardProduct extends InventoryRecord {
     min_stock: number
     total_value: string
     cost_value: string
-    category: string | null
     on_order_quantity?: number
     reserved_quantity?: number
     can_create_draft?: boolean
@@ -52,7 +51,6 @@ export interface Dashboard {
     stats: {
         totalProducts: number
         lowStockProducts: number
-        categories: number
         locations: number
         totalOrders: number
         pendingOrders: number
@@ -71,7 +69,6 @@ export interface Dashboard {
     reorderSuggestions: DashboardProduct[]
     recentOrders: DashboardDocument[]
     recentPurchaseOrders: DashboardDocument[]
-    stockByCategory: { id: number | null; name: string; count: number; value: string }[]
     stockMovements: { date: string; inbound: number; outbound: number; total: number }[]
     recentActivity: {
         id: number
@@ -91,7 +88,6 @@ export const dashboardWidgets = {
     reorder_suggestions: 'Reorder suggestions',
     recent_orders: 'Recent orders',
     recent_products: 'Recent products',
-    stock_by_category: 'Stock by category',
     stock_movements: 'Stock movements',
     top_products: 'Top products',
     recent_activity: 'Recent activity',

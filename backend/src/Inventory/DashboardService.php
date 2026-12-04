@@ -30,8 +30,8 @@ final readonly class DashboardService
         $currency = preg_match('/^[A-Z]{3}$/D', $this->currency) ? $this->currency : $this->defaultCurrency;
         $db = $this->em->getConnection();
         $values = ['totalValue' => [$currency => '0.00'], 'revenueThisMonth' => [$currency => '0.00'], 'outstandingReceivables' => [$currency => '0.00'], 'deadStockValue' => [$currency => '0.00']];
-        $stats = ['totalProducts' => 0, 'lowStockProducts' => 0, 'categories' => (int) $db->fetchOne('SELECT COUNT(*) FROM inv_category'), 'locations' => (int) $db->fetchOne('SELECT COUNT(*) FROM inv_location'), 'totalOrders' => 0, 'pendingOrders' => 0, 'deadStockCount' => 0, 'pendingPurchaseOrders' => 0, 'inTransitTransfers' => 0];
-        $categories = $low = $top = $recent = $suggestions = [];
+        $stats = ['totalProducts' => 0, 'lowStockProducts' => 0, 'locations' => (int) $db->fetchOne('SELECT COUNT(*) FROM inv_location'), 'totalOrders' => 0, 'pendingOrders' => 0, 'deadStockCount' => 0, 'pendingPurchaseOrders' => 0, 'inTransitTransfers' => 0];
+        $low = $top = $recent = $suggestions = [];
         $backorders = BackorderedInventory::emptyPage();
         $deadCutoff = $now->modify('-90 days')->format('Y-m-d H:i:s');
         // Keep only five rows per widget; aggregates still include the complete catalog.
@@ -50,8 +50,7 @@ final readonly class DashboardService
                 $product = [
                     'id' => $id, 'name' => $row['name'], 'sku' => $row['sku'],
                     'is_active' => $active, 'min_stock' => (int) $row['min_stock'],
-                    'stock' => $quantity, 'category_id' => null !== $row['category_id'] ? (int) $row['category_id'] : null,
-                    'category' => $row['category_name'], 'created_at' => $row['created_at'],
+                    'stock' => $quantity, 'created_at' => $row['created_at'],
                     'last_outbound' => $outbound[$id] ?? null,
                     'total_value' => $active ? DecimalAmount::value(BigDecimal::of($row['price'])->multipliedBy($quantity)) : '0.00',
                     'cost_value' => $active ? DecimalAmount::value(BigDecimal::of($row['cost'])->multipliedBy($quantity)) : '0.00',
@@ -73,10 +72,6 @@ final readonly class DashboardService
                     $this->keep($suggestions, $position, ReplenishmentService::compare(...));
                 }
                 $this->add($values['totalValue'], $currency, $product['total_value']);
-                $key = $product['category_id'] ?? 'uncategorized';
-                $categories[$key] ??= ['id' => $product['category_id'], 'name' => $product['category'] ?? 'Uncategorized', 'count' => 0, 'value' => '0.00'];
-                ++$categories[$key]['count'];
-                $categories[$key]['value'] = (string) BigDecimal::of($categories[$key]['value'])->plus($product['total_value']);
                 if ($quantity > 0 && $product['created_at'] <= $deadCutoff && (!$product['last_outbound'] || $product['last_outbound'] < $deadCutoff)) {
                     ++$stats['deadStockCount'];
                     $this->add($values['deadStockValue'], $currency, $product['cost_value']);
@@ -170,7 +165,7 @@ final readonly class DashboardService
             $row['quantity'] = (int) $row['quantity'];
         } unset($row);
 
-        return ['generatedAt' => $now->format(DATE_ATOM), 'currency' => $currency, 'stats' => $stats, 'backorderedInventory' => $backorders, 'recentProducts' => array_slice($recent, 0, 5), 'lowStockProducts' => array_slice($low, 0, 5), 'reorderSuggestions' => $suggestions, 'recentOrders' => $orders, 'recentPurchaseOrders' => $purchases, 'stockByCategory' => array_values($categories), 'topProducts' => array_slice($top, 0, 5), 'stockMovements' => array_map(static fn ($date, $amounts) => ['date' => $date] + $amounts, array_keys($days), array_values($days)), 'recentActivity' => $activity];
+        return ['generatedAt' => $now->format(DATE_ATOM), 'currency' => $currency, 'stats' => $stats, 'backorderedInventory' => $backorders, 'recentProducts' => array_slice($recent, 0, 5), 'lowStockProducts' => array_slice($low, 0, 5), 'reorderSuggestions' => $suggestions, 'recentOrders' => $orders, 'recentPurchaseOrders' => $purchases, 'topProducts' => array_slice($top, 0, 5), 'stockMovements' => array_map(static fn ($date, $amounts) => ['date' => $date] + $amounts, array_keys($days), array_values($days)), 'recentActivity' => $activity];
     }
 
     private function keep(array &$rows, array $row, callable $compare): void

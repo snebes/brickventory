@@ -32,7 +32,7 @@ final class InventoryOperationsController extends AbstractController
         return $this->json(['data' => $this->products->duplicate($id, $body->values())], 201);
     }
 
-    #[Route('/products/bulk/{action}', methods: ['POST'], requirements: ['action' => 'delete|category|price|export'])]
+    #[Route('/products/bulk/{action}', methods: ['POST'], requirements: ['action' => 'delete|price|export'])]
     public function bulk(string $action, #[MapRequestPayload(serializationContext: ['allow_extra_attributes' => false])] OperationsPayload $body): Response
     {
         $result = $this->products->bulk($action, $body->values());

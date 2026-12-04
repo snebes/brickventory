@@ -11,6 +11,7 @@ use App\Dto\Inventory\Payload;
 use App\Dto\Inventory\PurchaseOrderItemQuery;
 use App\Dto\Inventory\PurchaseOrderPastePayload;
 use App\Inventory\InventoryService;
+use App\Inventory\ProductRelatedRecords;
 use App\Inventory\PurchaseOrderItemLookup;
 use App\Inventory\PurchaseOrderPasteValidator;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -101,10 +102,22 @@ final class InventoryController extends AbstractController
         return $this->json($this->inventory->supplierPrices($id, max(1, $request->query->getInt('page', 1)), min(100, max(1, $request->query->getInt('per_page', 15)))));
     }
 
+    #[Route('/products/{id}/related-records', methods: ['GET'], requirements: ['id' => '\\d+'])]
+    public function productRelatedRecords(int $id, Request $request, ProductRelatedRecords $records): JsonResponse
+    {
+        $this->inventory->getProduct($id);
+
+        return $this->json($records->listing($id, max(1, $request->query->getInt('page', 1)), min(100, max(1, $request->query->getInt('per_page', 25)))));
+    }
+
     #[Route('/{resource}/{id}', methods: ['GET'], requirements: ['id' => '\d+'])]
     public function show(string $resource, int $id): JsonResponse
     {
-        $data = $this->inventory->view($this->inventory->get($resource, $id));
+        $record = $this->inventory->get($resource, $id);
+        $data = $this->inventory->view($record);
+        if ($record instanceof \App\Entity\Inventory\Document && 'stock-audits' === $resource) {
+            $data['can_delete'] = $this->inventory->canDeleteStockCount($record);
+        }
         if ('products' === $resource) {
             $data = $this->buckets->enrich([$data], includeWarehouses: true)[0];
         }

@@ -57,6 +57,10 @@ class SalesOrderLine
     #[ORM\Column(type: 'bigint', options: ['default' => 0])]
     public int $releasedQuantity = 0;
 
+    // The stock ledger owns this value under the product lock.
+    #[ORM\Column(type: 'integer', insertable: false, updatable: false, options: ['default' => 0])]
+    private int $committedQuantity = 0;
+
     #[ORM\Column(type: 'decimal', precision: 14, scale: 4)]
     public string $rate = '0.0000';
 

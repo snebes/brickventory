@@ -108,8 +108,6 @@ final class InventoryApiTest extends WebTestCase
     {
         require_once dirname(__DIR__, 2).'/migrations/Version20261118195439.php';
         [$p, $a] = $this->fixtures();
-        $category = $this->call('POST', 'categories', ['name' => 'Bricks'], 201)['data']['id'];
-        $this->call('PATCH', "products/$p", ['category_id' => $category]);
         $em = self::getContainer()->get('doctrine')->getManager();
         $child = new \App\Entity\Inventory\Product();
         $child->parent = $em->find(\App\Entity\Inventory\Product::class, $p);
@@ -125,6 +123,8 @@ final class InventoryApiTest extends WebTestCase
         $this->call('POST', 'stock-adjustments', ['product_id' => $id, 'location_id' => $a, 'quantity' => 3], 201);
         $db = $em->getConnection();
         $before = $db->fetchAllAssociative('SELECT * FROM inv_movement');
+        $db->executeStatement('ALTER TABLE inv_product ADD category_id INTEGER DEFAULT NULL');
+        $db->update('inv_product', ['category_id' => 1], ['id' => $p]);
         $migration = new \DoctrineMigrations\Version20261118195439($db, new \Psr\Log\NullLogger());
         $migration->up(new \Doctrine\DBAL\Schema\Schema());
         foreach ($migration->getSql() as $q) {
@@ -133,10 +133,10 @@ final class InventoryApiTest extends WebTestCase
         $em->clear();
         $view = $this->call('GET', "products/$id")['data'];
         self::assertArrayNotHasKey('tracking', $view['details']);
-        self::assertSame($category, $view['category_id']);
         self::assertSame(3, $view['stock']);
         self::assertSame($before, $db->fetchAllAssociative('SELECT * FROM inv_movement'));
         self::assertNull($db->fetchOne('SELECT parent_id FROM inv_product WHERE id = ?', [$id]));
+        self::assertSame(1, (int) $db->fetchOne('SELECT category_id FROM inv_product WHERE id = ?', [$id]));
         self::assertArrayNotHasKey('_legacy_variation', $view['details']);
         self::assertArrayNotHasKey('attributes', $view['details']);
         $details = json_decode($db->fetchOne('SELECT details FROM inv_product WHERE id = ?', [$id]), true);
@@ -710,7 +710,8 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame('2026-11-18', $receipt['received_date']);
         self::assertSame('Packing slip 42', $receipt['reference']);
         self::assertSame('0.75', $receipt['items'][0]['unit_cost']);
-        self::assertSame('Receiving', $receipt['items'][0]['location']);
+        self::assertArrayNotHasKey('location', $receipt['items'][0]);
+        self::assertArrayNotHasKey('receiving_location_id', $receipt['items'][0]);
         self::assertSame($warehouse, $receipt['warehouse_id']);
         self::assertSame('Receipt warehouse', $receipt['warehouse']);
         self::assertSame(5, $this->call('GET', 'products?warehouse_id='.$warehouse)['data'][0]['stock']);
@@ -728,7 +729,7 @@ final class InventoryApiTest extends WebTestCase
         $this->call('POST', "purchase-orders/$id/item-receipts", array_replace($body, ['reference' => 'Changed request']), 409);
         $second = $this->call('POST', "purchase-orders/$id/item-receipts", ['request_id' => '33333333-3333-4333-8333-333333333333', 'edit_token' => $next['edit_token'], 'items' => [['id' => 1, 'quantity_to_receive' => 3]]], 201)['data'];
         self::assertNotSame($receipt['id'], $second['id']);
-        self::assertSame($receipt['items'][0]['receiving_location_id'], $second['items'][0]['receiving_location_id']);
+        self::assertSame($receipt['warehouse_id'], $second['warehouse_id']);
         self::assertSame('received', $this->call('GET', "purchase-orders/$id")['data']['status']);
         self::assertSame(2, $this->call('GET', "purchase-orders/$id/item-receipts")['meta']['total']);
         self::assertSame(2, $this->call('GET', 'item-receipts?purchase_order_id='.$id)['meta']['total']);
@@ -818,8 +819,7 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(2, $this->call('GET', 'locations')['meta']['total'], 'Invalid postings roll back the managed location.');
         $receipt = $this->call('POST', "purchase-orders/$id/item-receipts", $body, 201)['data'];
         self::assertSame($warehouse, $receipt['warehouse_id']);
-        $location = $this->call('GET', 'locations/'.$receipt['items'][0]['receiving_location_id'])['data'];
-        self::assertSame($warehouse, $location['warehouse_id']);
+        self::assertArrayNotHasKey('receiving_location_id', $receipt['items'][0]);
         self::assertSame(2, $this->call('GET', 'products?warehouse_id='.$warehouse)['data'][0]['stock']);
         $current = $this->call('GET', "purchase-orders/$id")['data'];
         $this->call('PATCH', "purchase-orders/$id", ['edit_token' => $current['edit_token'], 'warehouse_id' => $otherWarehouse], 422);
@@ -895,42 +895,35 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(19, $this->call('GET', 'stock-balances?location_id='.$otherPoint)['data'][0]['quantity']);
     }
 
-    public function testPurchaseOrderReceivingBinControlsStockAndLocksAfterPartialReceipt(): void
+    public function testReceiptUsesTheOrderLocationAndUnusedManagedLocationsCanBeDeleted(): void
     {
-        [$product, $legacyBin] = $this->fixtures();
+        [$product, $point] = $this->fixtures();
         $site = $this->call('POST', 'stock-locations', ['name' => 'North'], 201)['data']['id'];
-        $bin = $this->call('POST', 'locations', ['name' => 'Dock', 'code' => 'DOCK', 'warehouse_id' => $site], 201)['data']['id'];
-        $vendor = $this->call('POST', 'suppliers', ['name' => 'Vendor'], 201)['data']['id'];
-        $body = ['supplier_id' => $vendor, 'vendor_number' => 'N-1', 'warehouse_id' => $site, 'items' => [['product_id' => $product, 'quantity' => 4]]];
-        $this->call('POST', 'purchase-orders', $body + ['receiving_bin_id' => $legacyBin], 422);
-        $this->call('POST', 'purchase-orders', $body + ['location_id' => $legacyBin], 422);
-        $this->call('POST', 'purchase-orders', array_diff_key($body, ['warehouse_id' => true]) + ['receiving_bin_id' => $bin], 422);
-        $po = $this->call('POST', 'purchase-orders', $body, 201)['data'];
-        $path = 'purchase-orders/'.$po['id'];
-        $po = $this->call('PATCH', $path, ['edit_token' => $po['edit_token'], 'receiving_bin_id' => $bin])['data'];
-        self::assertSame($bin, $po['receiving_bin_id']);
-        $audit = $po['details']['location_history'][0];
-        self::assertSame('inventory-api', $audit['actor']);
-        self::assertSame($bin, $audit['after']['receiving_bin_id']);
-        $draft = $this->call('GET', $path.'/receipt-draft')['data'];
-        self::assertSame('Dock', $draft['receiving_bin']);
+        $unused = $this->call('POST', 'stock-locations', ['name' => 'Unused'], 201)['data']['id'];
+        $db = self::getContainer()->get('doctrine')->getConnection();
+        $unusedPoint = $this->call('POST', 'locations', ['name' => 'Unused', 'code' => 'UNUSED', 'warehouse_id' => $unused], 201)['data']['id'];
+        $db->update('inv_location', ['details' => '{"managed_stock_posting":true}'], ['id' => $unusedPoint]);
+        self::getContainer()->get('doctrine')->getManager()->clear();
+        $this->call('DELETE', "stock-locations/$unused", [], 204);
+        $this->call('GET', "locations/$unusedPoint", [], 404);
 
-        $this->call('PATCH', 'locations/'.$bin, ['is_active' => false], 422);
-        $this->call('PATCH', 'stock-locations/'.$site, ['is_active' => false], 422);
+        $vendor = $this->call('POST', 'suppliers', ['name' => 'Vendor'], 201)['data']['id'];
+        $body = ['supplier_id' => $vendor, 'vendor_number' => 'N-1', 'stock_location_id' => $site, 'items' => [['product_id' => $product, 'quantity' => 4]]];
+        $this->call('POST', 'location-purchase-orders', $body + ['receiving_bin_id' => $point], 422);
+        $po = $this->call('POST', 'location-purchase-orders', $body, 201)['data'];
+        $path = 'purchase-orders/'.$po['id'];
+        $draft = $this->call('GET', $path.'/receipt-draft')['data'];
+        self::assertSame('North', $draft['warehouse']);
+        self::assertArrayNotHasKey('receiving_bin', $draft);
+
         $receipt = ['request_id' => '11111111-1111-4111-8111-111111111111', 'edit_token' => $draft['edit_token'], 'items' => [['id' => 1, 'quantity_to_receive' => 2]]];
         $bad = $receipt;
-        $bad['items'][0]['receiving_location_id'] = $legacyBin;
+        $bad['items'][0]['receiving_location_id'] = $point;
         $this->call('POST', $path.'/item-receipts', $bad, 422);
         $posted = $this->call('POST', $path.'/item-receipts', $receipt, 201)['data'];
-        self::assertSame($bin, $posted['items'][0]['receiving_location_id']);
-        self::assertSame(2, $this->call('GET', 'stock-balances?location_id='.$bin)['data'][0]['quantity']);
-        $po = $this->call('GET', $path)['data'];
-        self::assertSame('partially_received', $po['status']);
-        $this->call('PATCH', $path, ['edit_token' => $po['edit_token'], 'use_default_receiving_bin' => true], 422);
-        $this->call('POST', $path.'/close');
-        $this->call('PATCH', 'locations/'.$bin, ['is_active' => false]);
-        $this->call('POST', $path.'/reopen', [], 422);
-        self::assertSame('Dock', $this->call('GET', 'item-receipts/'.$posted['id'])['data']['items'][0]['location']);
+        self::assertSame($site, $posted['warehouse_id']);
+        self::assertSame(2, $this->call('GET', 'products/'.$product)['data']['stock']);
+        $this->call('DELETE', "stock-locations/$site", [], 422);
     }
 
     public function testSalesOrderBinEligibilityAuditAndPartialFulfillment(): void
@@ -958,9 +951,11 @@ final class InventoryApiTest extends WebTestCase
         $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'location_id' => $first, 'quantity' => 10], 201);
         $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'location_id' => $second, 'quantity' => 3], 201);
         $draft = $this->call('GET', $path.'/fulfillment-draft')['data'];
-        self::assertSame(3, $draft['items'][0]['bin_available_quantity']);
+        self::assertSame(3, $draft['items'][0]['location_available_quantity']);
         $fulfillment = $this->call('POST', $path.'/item-fulfillments', ['request_id' => '22222222-2222-4222-8222-222222222222', 'edit_token' => $draft['edit_token'], 'status' => 'shipped', 'items' => [['id' => 1, 'quantity' => 2]]], 201)['data'];
-        self::assertSame($second, $fulfillment['items'][0]['location_id']);
+        self::assertSame($site, $fulfillment['location_id']);
+        self::assertSame('Main', $fulfillment['location']);
+        self::assertArrayNotHasKey('location_id', $fulfillment['items'][0]);
         self::assertSame('partially_fulfilled', $this->call('GET', $path)['data']['status']);
         $this->call('PATCH', $path, ['location_id' => $first], 422);
 
@@ -1051,6 +1046,65 @@ final class InventoryApiTest extends WebTestCase
         return $this->call('POST', "orders/$orderId/item-fulfillments", ['request_id' => \Symfony\Component\Uid\Uuid::v4()->toRfc4122(), 'edit_token' => $draft['edit_token'], 'status' => $status, 'items' => $items], $expected)['data'] ?? [];
     }
 
+    public function testSalesOrderCommitmentsSurviveCompetingOrdersAndEdits(): void
+    {
+        [$product, $location] = $this->fixtures();
+        $create = fn (int $quantity) => $this->call('POST', 'orders', [
+            'customer_name' => 'Commitment buyer',
+            'location_id' => $location,
+            'items' => [['product_id' => $product, 'quantity' => $quantity]],
+        ], 201)['data'];
+        $order = $create(1);
+        $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'location_id' => $location, 'quantity' => 5], 201);
+        $other = $create(4);
+        self::assertSame(4, $other['items'][0]['committed_quantity']);
+        self::assertSame(0, $other['items'][0]['backordered_quantity']);
+
+        $order = $this->call('PATCH', 'orders/'.$order['id'], [
+            'edit_token' => $order['edit_token'],
+            'items' => [['id' => 1, 'quantity' => 5]],
+        ])['data'];
+        self::assertSame(1, $order['items'][0]['committed_quantity']);
+        self::assertSame(4, $order['items'][0]['backordered_quantity']);
+        $this->fulfillOrder($order['id'], [['id' => 1, 'quantity' => 2]], expected: 422);
+        $otherLine = $this->call('GET', 'orders/'.$other['id'])['data']['items'][0];
+        self::assertSame(4, $otherLine['committed_quantity']);
+        self::assertSame(0, $otherLine['backordered_quantity']);
+
+        $this->fulfillOrder($order['id'], [['id' => 1, 'quantity' => 1]]);
+        $orderLine = $this->call('GET', 'orders/'.$order['id'])['data']['items'][0];
+        self::assertSame(0, $orderLine['committed_quantity']);
+        self::assertSame(4, $orderLine['backordered_quantity']);
+        $this->call('POST', 'orders/'.$other['id'].'/close');
+        self::assertSame(0, $this->call('GET', 'orders/'.$other['id'])['data']['items'][0]['committed_quantity']);
+        $orderLine = $this->call('GET', 'orders/'.$order['id'])['data']['items'][0];
+        self::assertSame(4, $orderLine['committed_quantity']);
+        self::assertSame(0, $orderLine['backordered_quantity']);
+    }
+
+    public function testChangingAnOrderShipFromBinReleasesItsOldCommitment(): void
+    {
+        [$product, $from, $to] = $this->fixtures();
+        $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'location_id' => $from, 'quantity' => 3], 201);
+        $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'location_id' => $to, 'quantity' => 1], 201);
+        $create = fn () => $this->call('POST', 'orders', [
+            'customer_name' => 'Bin buyer',
+            'location_id' => $from,
+            'items' => [['product_id' => $product, 'quantity' => 3]],
+        ], 201)['data'];
+        $order = $create();
+        $waiting = $create();
+        self::assertSame(3, $order['items'][0]['committed_quantity']);
+        self::assertSame(0, $waiting['items'][0]['committed_quantity']);
+
+        $moved = $this->call('PATCH', 'orders/'.$order['id'], [
+            'edit_token' => $order['edit_token'],
+            'location_id' => $to,
+        ])['data'];
+        self::assertSame(1, $moved['items'][0]['committed_quantity']);
+        self::assertSame(3, $this->call('GET', 'orders/'.$waiting['id'])['data']['items'][0]['committed_quantity']);
+    }
+
     public function testWarehouseBucketsFollowDemandReceiptsAndNegativeShipments(): void
     {
         [$p,$a] = $this->fixtures();
@@ -1092,6 +1146,27 @@ final class InventoryApiTest extends WebTestCase
         $list = $this->call('GET', "products?warehouse_id=$w")['data'][0];
         self::assertSame(6, $list['quantityOnOrder']);
         self::assertSame(2, $list['quantityAvailable']);
+    }
+
+    public function testPurchaseOrderListUsesOrderDates(): void
+    {
+        [$product] = $this->fixtures();
+        $supplier = $this->call('POST', 'vendors', ['name' => 'Order date vendor'], 201)['data']['id'];
+        $orders = [];
+        foreach (['2026-03-01', '2026-01-01', '2026-02-01'] as $date) {
+            $orders[] = $this->call('POST', 'purchase-orders', [
+                'supplier_id' => $supplier,
+                'order_date' => $date,
+                'items' => [['product_id' => $product, 'quantity' => 1]],
+            ], 201)['data']['id'];
+        }
+        [$newest, $oldest, $middle] = $orders;
+        self::assertSame([$newest, $middle, $oldest], array_column($this->call('GET', 'purchase-orders')['data'], 'id'));
+        self::assertSame([$oldest, $middle, $newest], array_column($this->call('GET', 'purchase-orders?sort_by=order_date&sort_dir=asc')['data'], 'id'));
+        $row = $this->call('GET', 'purchase-orders?per_page=1&page=2')['data'][0];
+        self::assertSame($middle, $row['id']);
+        self::assertSame('2026-02-01', $row['order_date']);
+        self::assertSame([$middle], array_column($this->call('GET', 'purchase-orders?date_from=2026-02-01&date_to=2026-02-01')['data'], 'id'));
     }
 
     public function testSalesOrderListUsesOrderDatesAndSortsEveryDisplayedColumnBeforePagination(): void
@@ -1290,7 +1365,8 @@ final class InventoryApiTest extends WebTestCase
         $this->call('PATCH', 'item-fulfillments/'.$f['id'], ['edit_token' => $f['edit_token'], 'request_id' => \Symfony\Component\Uid\Uuid::v4()->toRfc4122(), 'items' => []]);
         self::assertSame(2, $this->call('GET', "products/$p")['data']['stock']);
         self::assertSame(1, $this->call('GET', 'stock-movements')['meta']['total']);
-        self::assertSame(2, $this->call('GET', 'stock-balances')['data'][0]['available_quantity']);
+        self::assertSame(0, $this->call('GET', 'stock-balances')['data'][0]['available_quantity']);
+        self::assertSame(2, $this->call('GET', 'orders/'.$other['id'])['data']['items'][0]['committed_quantity']);
         $this->fulfillOrder($other['id'], [['id' => 1, 'quantity' => 1]]);
         self::assertSame(1, $this->call('GET', "products/$p")['data']['stock']);
     }
@@ -1446,9 +1522,8 @@ final class InventoryApiTest extends WebTestCase
 
     public function testReceiptCorrectionsRollBackIfStockIsUnavailableAndRejectIdentityChanges(): void
     {
-        [$p, $other, , $po, $receipt] = $this->receiptFixture();
-        $location = $receipt['items'][1]['receiving_location_id'];
-        $consumed = $this->call('POST', 'orders', ['customer_name' => 'Consumed receipt', 'location_id' => $location, 'items' => [['product_id' => $other, 'quantity' => 3]]], 201)['data']['id'];
+        [$p, $other, $location, $po, $receipt] = $this->receiptFixture();
+        $consumed = $this->call('POST', 'location-orders', ['customer_name' => 'Consumed receipt', 'stock_location_id' => $location, 'items' => [['product_id' => $other, 'quantity' => 3]]], 201)['data']['id'];
         $this->fulfillOrder($consumed);
         $id = $receipt['id'];
         $before = $this->call('GET', 'stock-movements')['meta']['total'];
@@ -1469,7 +1544,8 @@ final class InventoryApiTest extends WebTestCase
     {
         [$p, , , , $receipt] = $this->receiptFixture();
         $destination = $this->call('POST', 'locations', ['name' => 'Reserved destination', 'code' => 'RESERVED-DEST'], 201)['data']['id'];
-        $transfer = $this->call('POST', 'stock-transfers', ['from_location_id' => $receipt['items'][0]['receiving_location_id'], 'to_location_id' => $destination, 'items' => [['product_id' => $p, 'quantity' => 5]]], 201)['data']['id'];
+        $postingPoint = (int) self::getContainer()->get('doctrine')->getConnection()->fetchOne('SELECT location_id FROM inv_movement WHERE item_receipt_id = ? LIMIT 1', [$receipt['id']]);
+        $transfer = $this->call('POST', 'stock-transfers', ['from_location_id' => $postingPoint, 'to_location_id' => $destination, 'items' => [['product_id' => $p, 'quantity' => 5]]], 201)['data']['id'];
         $this->call('POST', "stock-transfers/$transfer/prepare");
         $body = $this->receiptCorrection($receipt, [['id' => 1, 'quantity_to_receive' => 4], ['id' => 2, 'quantity_to_receive' => 3]]);
         $id = $receipt['id'];
@@ -1669,9 +1745,9 @@ final class InventoryApiTest extends WebTestCase
         $this->client->request('GET', "/api/v1/orders/$order/document");
         self::assertResponseIsSuccessful();
         self::assertStringStartsWith('%PDF-', $this->client->getResponse()->getContent());
-        $this->call('POST', "orders/$order/email-invoice", [], 202);
-        self::assertQueuedEmailCount(1);
-        self::assertSame('snapshot@example.com', self::getMailerMessage()->getTo()[0]->getAddress());
+        $this->call('POST', "orders/$order/email-invoice", [], 404);
+        $this->call('POST', "orders/$order/email", [], 404);
+        self::assertQueuedEmailCount(0);
     }
 
     private function call(string $method, string $path, array $body = [], int $expected = 200): array
@@ -1708,6 +1784,56 @@ final class InventoryApiTest extends WebTestCase
         $b = $this->call('POST', 'locations', ['name' => 'B', 'code' => 'B'], 201)['data']['id'];
 
         return [$p, $a, $b];
+    }
+
+    public function testProductRelatedRecordsMatchTransactionLinesAcrossPages(): void
+    {
+        [$product, $from, $to] = $this->fixtures();
+        $other = $this->call('POST', 'products', ['sku' => 'OTHER', 'name' => 'Other item'], 201)['data']['id'];
+        $vendor = $this->call('POST', 'vendors', ['name' => 'Related records vendor'], 201)['data']['id'];
+        $warehouse = $this->call('POST', 'warehouses', ['name' => 'Related records warehouse'], 201)['data']['id'];
+        $line = ['product_id' => $product, 'quantity' => 1];
+        $adjustment = $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'location_id' => $from, 'quantity' => 10], 201)['data'];
+        $order = $this->call('POST', 'orders', ['customer_name' => 'Buyer', 'location_id' => $from, 'items' => [$line, $line]], 201)['data'];
+        $fulfillment = $this->fulfillOrder($order['id']);
+        $purchase = $this->call('POST', 'purchase-orders', ['supplier_id' => $vendor, 'warehouse_id' => $warehouse, 'items' => [$line, ['product_id' => $other, 'quantity' => 1]]], 201)['data'];
+        $receipt = $this->call('POST', "purchase-orders/{$purchase['id']}/item-receipts", [
+            'request_id' => \Symfony\Component\Uid\Uuid::v4()->toRfc4122(),
+            'edit_token' => $purchase['edit_token'],
+            'items' => [['id' => 1, 'quantity_to_receive' => 1]],
+        ], 201)['data'];
+        $count = $this->call('POST', 'stock-audits', ['location_id' => $from, 'items' => [$line]], 201)['data'];
+        $transfer = $this->call('POST', 'stock-transfers', ['from_location_id' => $from, 'to_location_id' => $to, 'items' => [$line]], 201)['data'];
+
+        $path = "products/$product/related-records";
+        $first = $this->call('GET', "$path?per_page=4");
+        $second = $this->call('GET', "$path?page=2&per_page=4");
+        self::assertSame(['total' => 7, 'current_page' => 1, 'per_page' => 4], $first['meta']);
+        self::assertCount(4, $first['data']);
+        self::assertCount(3, $second['data']);
+        self::assertEquals([
+            'orders' => $order['id'],
+            'purchase-orders' => $purchase['id'],
+            'stock-adjustments' => $adjustment['id'],
+            'stock-audits' => $count['id'],
+            'stock-transfers' => $transfer['id'],
+            'item-fulfillments' => $fulfillment['id'],
+            'item-receipts' => $receipt['id'],
+        ], array_column([...$first['data'], ...$second['data']], 'id', 'resource'));
+
+        self::assertEquals([
+            'orders' => -2,
+            'purchase-orders' => 1,
+            'stock-adjustments' => 10,
+            'stock-audits' => -7,
+            'stock-transfers' => 1,
+            'item-fulfillments' => -2,
+            'item-receipts' => 1,
+        ], array_column([...$first['data'], ...$second['data']], 'quantity', 'resource'));
+
+        $otherRecords = $this->call('GET', "products/$other/related-records");
+        self::assertSame(['purchase-orders'], array_column($otherRecords['data'], 'resource'));
+        $this->call('GET', 'products/999999/related-records', expected: 404);
     }
 
     public function testProductOperationsAreAtomicAndDoNotCopyStock(): void
@@ -1946,12 +2072,11 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame('partial', $this->call('POST', "orders/$id/refund", ['amount' => '5.00', 'reference' => 'REF-1'])['data']['payment_status']);
     }
 
-    public function testIndependentProductsCategoriesAndWarehouses(): void
+    public function testIndependentProductsAndWarehouses(): void
     {
-        $category = $this->call('POST', 'categories', ['name' => 'Bricks'], 201)['data']['id'];
         $warehouse = $this->call('POST', 'warehouses', ['name' => 'Main'], 201)['data']['id'];
         $location = $this->call('POST', 'locations', ['name' => 'Bin', 'code' => 'B', 'warehouse_id' => $warehouse, 'aisle' => '1'], 201)['data']['id'];
-        $product = $this->call('POST', 'products', ['name' => 'Brick', 'sku' => 'BRICK', 'category_id' => $category], 201)['data']['id'];
+        $product = $this->call('POST', 'products', ['name' => 'Brick', 'sku' => 'BRICK'], 201)['data']['id'];
         $variant = $this->call('POST', 'products', ['name' => 'Red brick', 'sku' => 'RED', 'barcode' => '12345'], 201)['data']['id'];
         $this->call('POST', 'stock-adjustments', ['product_id' => $variant, 'location_id' => $location, 'quantity' => 5], 201);
         $consumed = $this->call('POST', 'orders', ['customer_name' => 'Buyer', 'location_id' => $location, 'items' => [['product_id' => $variant, 'quantity' => 2]]], 201)['data']['id'];
@@ -1960,6 +2085,16 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(0, $this->call('GET', "products/$product")['data']['stock']);
         self::assertSame($warehouse, $this->call('GET', "locations/$location")['data']['warehouse_id']);
         self::assertSame(2, $this->call('GET', 'products')['meta']['total']);
+    }
+
+    public function testInventoryCategoriesAreRemoved(): void
+    {
+        [$product] = $this->fixtures();
+        $this->call('GET', 'categories', [], 404);
+        $this->call('POST', 'products/bulk/category', ['ids' => [$product], 'category_id' => 1], 404);
+        $this->call('PATCH', "products/$product", ['category_id' => 1], 422);
+        self::assertArrayNotHasKey('category_id', $this->call('GET', "products/$product")['data']);
+        self::assertArrayNotHasKey('stockByCategory', $this->call('GET', 'dashboard')['data']);
     }
 
     public function testTransferPreparationReservesAndCancellationReleasesStock(): void
@@ -1973,6 +2108,38 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(10, $this->call('GET', 'stock-balances')['data'][0]['available_quantity']);
     }
 
+    public function testDeletingStockAdjustmentsReversesStockOnceAndRetainsHistory(): void
+    {
+        [$product, $location] = $this->fixtures();
+        $adjust = fn (int $quantity) => $this->call('POST', 'stock-adjustments', [
+            'product_id' => $product, 'location_id' => $location, 'quantity' => $quantity,
+        ], 201)['data']['id'];
+        $increase = $adjust(5);
+        $decrease = $adjust(-2);
+        $this->call('DELETE', "stock-adjustments/$increase", [], 422);
+        self::assertSame(3, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+
+        $this->call('DELETE', "stock-adjustments/$decrease", [], 204);
+        self::assertSame(5, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+        $this->call('DELETE', "stock-adjustments/$increase", [], 204);
+        $this->call('DELETE', "stock-adjustments/$increase", [], 404);
+        $this->call('GET', "stock-adjustments/$increase", [], 404);
+        self::assertSame([], $this->call('GET', 'stock-adjustments')['data']);
+        self::assertSame(0, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+        self::assertSame([-5, 2, -2, 5], array_column($this->call('GET', 'stock-movements')['data'], 'quantity'));
+        $related = $this->call('GET', "products/$product/related-records")['data'];
+        self::assertSame(array_fill(0, 4, 'stock-movements'), array_column($related, 'resource'));
+
+        $committed = $adjust(2);
+        $this->call('POST', 'orders', [
+            'customer_name' => 'Reserved stock buyer',
+            'location_id' => $location,
+            'items' => [['product_id' => $product, 'quantity' => 2]],
+        ], 201);
+        $this->call('DELETE', "stock-adjustments/$committed", [], 422);
+        self::assertSame(2, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+    }
+
     public function testStockCountCreatesOnlyTheDifference(): void
     {
         [$p, $a] = $this->fixtures();
@@ -1981,6 +2148,34 @@ final class InventoryApiTest extends WebTestCase
         $this->call('POST', "stock-audits/$id/complete");
         self::assertSame(8, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
         self::assertSame(-2, $this->call('GET', 'stock-movements')['data'][0]['quantity']);
+    }
+
+    public function testStockCountsCanBeDeletedWhilePreservingPostedAdjustments(): void
+    {
+        [$product, $location] = $this->fixtures();
+        $this->call('POST', 'stock-adjustments', ['product_id' => $product, 'location_id' => $location, 'quantity' => 10], 201);
+        $count = fn (int $quantity) => $this->call('POST', 'stock-audits', [
+            'location_id' => $location, 'items' => [['product_id' => $product, 'quantity' => $quantity]],
+        ], 201)['data']['id'];
+
+        foreach (['draft', 'cancel', 'complete'] as $state) {
+            $path = 'stock-audits/'.$count(10);
+            if ('draft' !== $state) {
+                $this->call('POST', "$path/$state");
+            }
+            self::assertTrue($this->call('GET', $path)['data']['can_delete']);
+            $this->call('DELETE', $path, [], 204);
+            $this->call('GET', $path, [], 404);
+        }
+        $posted = 'stock-audits/'.$count(8);
+        $this->call('POST', "$posted/complete");
+        self::assertTrue($this->call('GET', $posted)['data']['can_delete']);
+        $movements = $this->call('GET', 'stock-movements');
+        self::assertSame(2, $movements['meta']['total']);
+        $this->call('DELETE', $posted, [], 204);
+        $this->call('GET', $posted, [], 404);
+        self::assertSame(8, $this->call('GET', 'stock-balances')['data'][0]['quantity']);
+        self::assertSame($movements, $this->call('GET', 'stock-movements'));
     }
 
     public function testProductsSortByDisplayedStockAcrossPaginationAndWarehouseScopes(): void
@@ -2224,8 +2419,6 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame('10.01', $dashboard['stats']['totalValue']);
         self::assertSame(2, $dashboard['stats']['deadStockCount']);
         self::assertSame('4.50', $dashboard['stats']['deadStockValue']);
-        self::assertSame(1103, $dashboard['stockByCategory'][0]['count']);
-        self::assertSame('10.01', $dashboard['stockByCategory'][0]['value']);
         self::assertSame(['MEM-1100', 'MEM-0'], array_column($dashboard['topProducts'], 'sku'));
         self::assertSame('MEM-1101', $dashboard['lowStockProducts'][0]['sku']);
         self::assertSame(['MEM-1101'], array_column($dashboard['backorderedInventory']['data'], 'sku'));
@@ -2320,9 +2513,8 @@ final class InventoryApiTest extends WebTestCase
     public function testDashboardCountsIndependentProductsWithoutDoubleCounting(): void
     {
         [$p, $a] = $this->fixtures();
-        $category = $this->call('POST', 'categories', ['name' => 'Bricks'], 201)['data']['id'];
-        $this->call('PATCH', "products/$p", ['category_id' => $category, 'min_stock' => 10]);
-        $variant = $this->call('POST', 'products', ['name' => 'Red', 'sku' => 'RED', 'category_id' => $category, 'price' => '2.00', 'cost' => '0.50'], 201)['data']['id'];
+        $this->call('PATCH', "products/$p", ['min_stock' => 10]);
+        $variant = $this->call('POST', 'products', ['name' => 'Red', 'sku' => 'RED', 'price' => '2.00', 'cost' => '0.50'], 201)['data']['id'];
         $this->call('POST', 'stock-adjustments', ['product_id' => $p, 'location_id' => $a, 'quantity' => 2], 201);
         $this->call('POST', 'stock-adjustments', ['product_id' => $variant, 'location_id' => $a, 'quantity' => 3], 201);
         $dashboard = $this->call('GET', 'dashboard')['data'];
@@ -2330,7 +2522,6 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(1, $dashboard['stats']['lowStockProducts']);
         self::assertSame('8.50', $dashboard['stats']['totalValue']);
         self::assertSame(2, $dashboard['lowStockProducts'][0]['stock']);
-        self::assertSame('8.50', $dashboard['stockByCategory'][0]['value']);
         self::assertSame(8, $dashboard['reorderSuggestions'][0]['suggested_quantity']);
         self::assertArrayNotHasKey('has_variants', $dashboard['reorderSuggestions'][0]);
         self::assertSame(5, array_sum(array_column($dashboard['stockMovements'], 'inbound')));

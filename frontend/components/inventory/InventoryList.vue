@@ -6,14 +6,6 @@ import InventoryReference from './InventoryReference.vue'
 const props = defineProps<{ resource: string }>()
 const selected = ref<number[]>([]),
     navigating = ref(false)
-const warehouse = useCookie<string>('inventory-warehouse', { sameSite: 'lax' })
-const warehouseScoped = computed(() =>
-    ['products', 'stock-balances', 'stock-movements'].includes(props.resource),
-)
-watch(warehouse, (next, previous) => {
-    if ((next || 'all') === (previous || 'all')) return
-    if (warehouseScoped.value) apply()
-})
 const config = inventoryResources[props.resource]!,
     api = useInventoryApi()
 const route = useRoute()
@@ -22,15 +14,12 @@ const page = ref(Math.max(1, Number(route.query.page) || 1)),
     status = ref(String(route.query.status || '')),
     active = ref(String(route.query.is_active || '')),
     lowStock = ref(route.query.low_stock === 'true')
-const defaultSort = props.resource === 'orders' ? 'order_date' : 'id'
+const defaultSort = ['orders', 'purchase-orders'].includes(props.resource) ? 'order_date' : 'id'
 const sort = ref(String(route.query.sort_by || defaultSort)),
     direction = ref(String(route.query.sort_dir || 'desc')),
     dateFrom = ref(String(route.query.date_from || '')),
     dateTo = ref(String(route.query.date_to || ''))
-const categoryId = ref(typeof route.query.category_id === 'string' ? route.query.category_id : '')
 const query = ref<Record<string, any>>({
-    warehouse_id: warehouseScoped.value && warehouse.value && warehouse.value !== 'all' ? warehouse.value : undefined,
-    category_id: props.resource === 'products' ? categoryId.value || undefined : undefined,
     page: page.value,
     per_page: 25,
     search: search.value || undefined,
@@ -54,9 +43,6 @@ async function apply(nextPage = 1) {
     navigating.value = true
     page.value = nextPage
     query.value = {
-        warehouse_id:
-            warehouseScoped.value && warehouse.value && warehouse.value !== 'all' ? warehouse.value : undefined,
-        category_id: props.resource === 'products' ? categoryId.value || undefined : undefined,
         page: nextPage,
         per_page: 25,
         search: search.value || undefined,
@@ -100,7 +86,6 @@ async function bulkSaved() {
     await refresh()
 }
 function clear() {
-    categoryId.value = ''
     search.value = ''
     status.value = ''
     active.value = ''
@@ -155,6 +140,7 @@ function clear() {
                     ><input v-model="lowStock" type="checkbox" />Low stock</label
                 ><label v-if="!['products', 'orders'].includes(resource)"
                     >Sort by<select v-model="sort">
+                        <option v-if="resource === 'purchase-orders'" value="order_date">Order date</option>
                         <option value="id">Newest record</option>
                         <option value="created_at">Created date</option>
                         <option v-if="config.fields.some((field) => field.key === 'name')" value="name">Name</option>
@@ -238,7 +224,9 @@ function clear() {
                                 /><InventoryBadge
                                     v-else-if="['status', 'payment_status', 'is_active'].includes(column)"
                                     :value="record[column]"
-                                /><span v-else>{{ display(record[column], column) }}</span>
+                                /><span v-else-if="resource === 'purchase-orders' && column === 'order_date'">{{
+                                    display(record.details?.order_date ?? record.order_date, column)
+                                }}</span><span v-else>{{ display(record[column], column) }}</span>
                             </td>
                             <td>
                                 <NuxtLink

@@ -34,7 +34,7 @@ const cards = computed(() =>
                   key: 'products',
                   title: 'Total products',
                   value: data.value.stats.totalProducts.toLocaleString(),
-                  context: `${data.value.stats.categories} categories · ${data.value.stats.locations} locations`,
+                  context: `${data.value.stats.locations} locations`,
                   to: '/products',
               },
               {
@@ -61,9 +61,6 @@ const cards = computed(() =>
           ]
         : [],
 )
-const categories = computed(() =>
-    [...(data.value?.stockByCategory || [])].sort((a, b) => Number(b.value) - Number(a.value)),
-)
 const movementScale = computed(() =>
     Math.max(1, ...(data.value?.stockMovements || []).flatMap((day) => [day.inbound, day.outbound])),
 )
@@ -72,10 +69,6 @@ function otherCurrencies(key: string) {
         .filter((row) => row.currency !== data.value?.currency && Number(row.amount) !== 0)
         .map((row) => money(row.amount, row.currency))
         .join(' + ')
-}
-function categoryShare(value: string) {
-    const total = Number(data.value?.stats.totalValue)
-    return total > 0 ? Math.min(100, Math.max(0, (Number(value) / total) * 100)) : 0
 }
 useHead({ title: 'Dashboard · Brickventory' })
 </script>
@@ -151,11 +144,8 @@ useHead({ title: 'Dashboard · Brickventory' })
                     ></NuxtLink
                 >
             </section>
-            <div
-                v-if="visible('stock_movements') || visible('stock_by_category')"
-                class="dashboard-grid dashboard-insights"
-            >
-                <section v-if="visible('stock_movements')" class="panel dashboard-movements">
+            <div v-if="visible('stock_movements')">
+                <section class="panel dashboard-movements">
                     <header class="section-header">
                         <h2>Stock movements</h2>
                         <NuxtLink to="/stock-movements">View ledger →</NuxtLink>
@@ -208,34 +198,6 @@ useHead({ title: 'Dashboard · Brickventory' })
                             </tbody>
                         </table>
                     </details>
-                </section>
-                <section v-if="visible('stock_by_category')" class="panel">
-                    <header class="section-header">
-                        <h2>Stock by category</h2>
-                        <span class="muted">At selling price · {{ data.currency }}</span>
-                    </header>
-                    <div
-                        v-for="category in categories"
-                        :key="category.id ?? 'uncategorized'"
-                        class="dashboard-category"
-                    >
-                        <div>
-                            <NuxtLink :to="category.id ? `/products?category_id=${category.id}` : '/products'">{{
-                                category.name
-                            }}</NuxtLink><strong>{{ money(category.value, data.currency) }}</strong>
-                        </div>
-                        <div
-                            class="dashboard-category-track"
-                            role="img"
-                            :aria-label="`${categoryShare(category.value).toFixed(1)} percent of inventory value`"
-                        >
-                            <span :style="{ width: `${categoryShare(category.value)}%` }" />
-                        </div>
-                        <small>{{ category.count }} products · {{ categoryShare(category.value).toFixed(1) }}%</small>
-                    </div>
-                    <p v-if="!categories.length" class="dashboard-empty">
-                        Category values will appear when you add products.
-                    </p>
                 </section>
             </div>
             <BackorderedInventory v-if="visible('low_stock_alerts')" :initial="data.backorderedInventory" />

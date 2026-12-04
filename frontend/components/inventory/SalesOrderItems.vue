@@ -94,7 +94,7 @@ function commit(index: number) {
             !Number.isInteger(l.quantity) ||
             l.quantity < Math.max(1, l.picked_quantity || 0, l.shipped_quantity || 0)
         )
-            throw new Error('Select an item and a whole quantity covering picked and shipped units.')
+            throw new Error('Select an item and enter a whole quantity that covers units already in fulfillment.')
         const rate = normalizeDecimal(l.unit_price)
         const rows = ensure(
             props.modelValue.map((row, i) => (i === index ? { ...row, unit_price: rate, _entryDraft: false } : row)),
@@ -154,8 +154,8 @@ onMounted(async () => {
             <button type="button" :disabled="disabled" @click="add">+ Add line</button>
         </header>
         <p class="muted">
-            Tab through Item, Quantity and Rate. Enter commits the line and starts the next. Picked and fulfilled lines
-            retain their item.
+            Tab through Item, Quantity and Rate. Press Enter to finish the line and start the next.
+            Lines with fulfillment activity retain their item.
         </p>
         <div class="table-viewport">
             <table>
@@ -165,8 +165,8 @@ onMounted(async () => {
                         <th>Name</th>
                         <th>Available at location</th>
                         <th>Quantity</th>
-                        <th>Picked</th>
-                        <th>Packed</th>
+                        <th>Committed</th>
+                        <th>Backordered</th>
                         <th>Fulfilled</th>
                         <th>Rate</th>
                         <th>Amount</th>
@@ -189,7 +189,7 @@ onMounted(async () => {
                                 :sku="line.sku"
                                 :required="!line._entryDraft || !!line._entryTouched"
                                 :disabled="disabled || locked(line)"
-                                @query="change(index, { product_id: '', sku: '', name: '' })"
+                                @query="change(index, { product_id: '', sku: '', name: '', committed_quantity: 0, backordered_quantity: 0 })"
                                 @select="choose(index, $event)"
                             />
                         </td>
@@ -210,8 +210,8 @@ onMounted(async () => {
                                 @input="change(index, { quantity: Number(($event.target as HTMLInputElement).value) })"
                             />
                         </td>
-                        <td>{{ line.picked_quantity || 0 }}</td>
-                        <td>{{ line.packed_quantity || 0 }}</td>
+                        <td>{{ line.committed_quantity ?? 0 }}</td>
+                        <td>{{ line.backordered_quantity ?? 0 }}</td>
                         <td>{{ line.shipped_quantity || 0 }}</td>
                         <td>
                             <label class="sr-only" :for="`sales-rate-${index}`">Rate for line {{ index + 1 }}</label

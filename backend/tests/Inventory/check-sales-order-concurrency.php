@@ -68,7 +68,7 @@ $uuid = fn () => Symfony\Component\Uid\Uuid::v4()->toRfc4122();
 $w = $inventory->create('warehouses', ['name' => 'Fulfillment race '.$key]);
 $loc = $inventory->create('locations', ['name' => 'Race bin', 'code' => 'IF-'.$key, 'warehouse_id' => $w->id]);
 $channel = $inventory->create('sales-channels', ['name' => 'Fulfillment race '.$key]);
-foreach (['create_same', 'create_different', 'edit_same', 'edit_different', 'competing_pick'] as $scenario) {
+foreach (['create_same', 'create_different', 'edit_same', 'edit_different', 'competing_pick', 'competing_ship'] as $scenario) {
     $p = $inventory->create('products', ['name' => 'Race stock', 'sku' => 'IF-RACE-'.$key.'-'.$scenario]);
     $inventory->create('stock-adjustments', ['product_id' => $p->id, 'location_id' => $loc->id, 'quantity' => 5]);
     $createOrder = fn () => $inventory->create('orders', ['sales_channel_id' => $channel->id, 'customer_name' => 'Race buyer', 'location_id' => $loc->id, 'items' => [['product_id' => $p->id, 'quantity' => 5]]]);
@@ -85,10 +85,10 @@ foreach (['create_same', 'create_different', 'edit_same', 'edit_different', 'com
         $other[3] = $uuid();
         $other[4] = 1;
     }
-    if ('competing_pick' === $scenario) {
+    if (str_starts_with($scenario, 'competing_')) {
         $o2 = $createOrder();
-        $job[5] = 'picked';
-        $other = ['create', $o2->id, App\Inventory\SalesOrderWorkflow::token($o2), $uuid(), 3, 'picked'];
+        $job[5] = 'competing_pick' === $scenario ? 'picked' : 'shipped';
+        $other = ['create', $o2->id, App\Inventory\SalesOrderWorkflow::token($o2), $uuid(), 3, $job[5]];
     }
     $result = race([$job, $other], $backend);
     $stock = (int) $connection->fetchOne('SELECT quantity FROM inv_balance WHERE product_id=?', [$p->id]);
@@ -103,8 +103,11 @@ foreach (['create_same', 'create_different', 'edit_same', 'edit_different', 'com
     if (str_ends_with($scenario, 'different') && 'CONFLICT' !== $result[0]) {
         throw new RuntimeException('Stale transaction succeeded: '.json_encode($result));
     }
-    if ('competing_pick' === $scenario && (3 !== $picked || 5 !== $stock || 'UNAVAILABLE' !== $result[1])) {
-        throw new RuntimeException('Double reservation: '.json_encode(compact('result', 'stock', 'picked')));
+    if (str_starts_with($scenario, 'competing_')) {
+        $winningOrder = (int) $connection->fetchOne('SELECT sales_order_id FROM inv_item_fulfillment WHERE id=?', [substr($result[0], strlen('SAVED:'))]);
+        if (3 !== $picked || 'UNAVAILABLE' !== $result[1] || $winningOrder !== $o->id) {
+            throw new RuntimeException('Competing order used reserved stock: '.json_encode(compact('result', 'stock', 'picked', 'winningOrder')));
+        }
     }
     echo json_encode(compact('scenario', 'result', 'stock', 'shipped', 'picked'))."\n";
     $connection->close();

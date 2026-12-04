@@ -144,10 +144,34 @@ test('creates and edits a product using the Symfony payload', async ({ page, req
     await login(page)
     await page.goto('/products/new')
     await page.getByLabel('Name *', { exact: true }).fill('New brick')
-    await page.getByLabel('SKU *', { exact: true }).fill('NEW-1')
-    await page.getByLabel('Selling price').fill('0.10')
-    await page.getByRole('button', { name: 'Save product', exact: true }).click()
+    const primary = page.locator('#primary-information')
+    const inventory = page.getByRole('tab', { name: 'Inventory', exact: true })
+    const pricing = page.getByRole('tab', { name: 'Pricing', exact: true })
+    const save = page.getByRole('button', { name: 'Save product', exact: true })
+    const minimumStock = page.getByLabel('Minimum stock', { exact: true })
+    await primary.getByLabel('SKU *', { exact: true }).fill('NEW-1')
+    await minimumStock.fill('-1')
+    await pricing.click()
+    await expect(pricing).toHaveAttribute('aria-selected', 'true')
+    await expect(primary).toBeVisible()
+    await page.locator('#pricing').getByLabel('Selling price').fill('0.10')
+    await save.click()
+    await expect(inventory).toHaveAttribute('aria-selected', 'true')
+    await expect(minimumStock).toBeFocused()
+    await minimumStock.fill('3')
+    await save.click()
     await expect(page.getByRole('heading', { name: 'New brick', exact: true })).toBeVisible()
+    await expect(primary).toContainText('NEW-1')
+    await expect(page.locator('#inventory-settings')).toContainText(/Minimum stock\s*3/)
+    await expect(page.locator('#inventory-settings')).toContainText('Available')
+    await pricing.click()
+    await expect(page.getByRole('tabpanel', { name: 'Pricing' })).toContainText('0.10')
+    await expect(page.locator('#inventory-settings')).toBeHidden()
+    await page.getByRole('tab', { name: 'Vendors', exact: true }).click()
+    await expect(page.getByRole('tabpanel', { name: 'Vendors' }).getByRole('heading', { name: 'Supplier catalog' })).toBeVisible()
+    await page.getByRole('tab', { name: 'Vendors', exact: true }).press('ArrowRight')
+    await expect(page.getByRole('tabpanel', { name: 'Attachments' }).getByRole('heading', { name: 'Images & documents' })).toBeVisible()
+    await expect(primary).toBeVisible()
     await page.getByRole('link', { name: 'Edit', exact: true }).click()
     await page.getByLabel('Name *', { exact: true }).fill('Updated brick')
     await page.getByRole('button', { name: 'Save product', exact: true }).click()
@@ -155,8 +179,46 @@ test('creates and edits a product using the Symfony payload', async ({ page, req
     const state = await (await request.get(`${backend}/__state`)).json()
     const create = state.requests.find((entry: any) => entry.method === 'POST' && entry.path === '/api/v1/products')
     expect(create.body.price).toBe('0.10')
+    expect(create.body.min_stock).toBe(3)
     expect(create.body).not.toHaveProperty('id')
     expect(create.body).not.toHaveProperty('stock')
+})
+
+test('shows paginated related records under the item information and links to the source transaction', async ({ page, request }) => {
+    const headers = { Authorization: 'Bearer frontend-test-token' }
+    const order = await request.post(`${backend}/api/v1/orders`, {
+        headers,
+        data: { customer_name: 'Related Buyer', sales_channel_id: 1, location_id: 1, order_date: '2026-11-17', items: [{ product_id: 1, quantity: 1 }] },
+    })
+    expect(order.status()).toBe(201)
+    for (let i = 0; i < 25; i++) {
+        const adjustment = await request.post(`${backend}/api/v1/stock-adjustments`, {
+            headers,
+            data: { product_id: 1, location_id: 1, quantity: 1 },
+        })
+        expect(adjustment.status()).toBe(201)
+    }
+    await login(page)
+    await page.goto('/products/1')
+    await page.getByRole('tab', { name: 'Inventory', exact: true }).press('End')
+    const tab = page.getByRole('tab', { name: 'Related Records', exact: true })
+    await expect(tab).toBeFocused()
+    await expect(tab).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('#primary-information')).toBeVisible()
+    const panel = page.getByRole('tabpanel', { name: 'Related Records' })
+    const link = panel.getByRole('link', { name: 'ORDERS-1', exact: true })
+    await expect(link).toHaveAttribute('href', '/orders/1')
+    await expect(panel.getByRole('row').filter({ has: page.getByRole('link', { name: 'ORDERS-1', exact: true }) })
+        .getByRole('cell', { name: '-1', exact: true })).toBeVisible()
+    await expect(panel.getByRole('cell', { name: '+1', exact: true }).first()).toBeVisible()
+    await expect(panel.getByText('Page 1 of 2', { exact: true })).toBeVisible()
+    await panel.getByRole('button', { name: 'Next', exact: true }).click()
+    await expect(panel.getByRole('link', { name: '#1', exact: true })).toBeVisible()
+    await expect(panel.getByRole('row')).toHaveCount(2)
+    await panel.getByRole('button', { name: 'Previous', exact: true }).click()
+    await link.click()
+    await expect(page).toHaveURL(/\/orders\/1$/)
+    await expect(page.getByText('Related Buyer', { exact: true })).toBeVisible()
 })
 
 test('sorts inventory by clicking Stock and keeps sorting across pages and reloads', async ({ page, request }) => {
@@ -316,6 +378,12 @@ test('creates a non-posting sales order, partially fulfills and corrects it, and
     await page.getByRole('button', { name: 'Save sales order', exact: true }).click()
     await expect(page.getByRole('heading', { name: /ORDERS-1/ })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Primary information', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Email document', exact: true })).toHaveCount(0)
+    const items = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Committed', exact: true }) })
+    await expect(items.getByRole('columnheader', { name: /^(Picked|Packed)$/ })).toHaveCount(0)
+    const committedColumn = await items.getByRole('columnheader', { name: 'Committed', exact: true })
+        .evaluate((header: HTMLTableCellElement) => header.cellIndex)
+    await expect(items.locator('tbody tr').first().getByRole('cell').nth(committedColumn)).toHaveText('3')
     const details = page.locator('.details-grid')
     await expect(details).toContainText(/Ship-from location\s*Main warehouse/)
     await expect(details).toContainText(/Sales channel\s*BrickLink/)
@@ -725,7 +793,7 @@ test('manages sales channels and rejects duplicate channel order numbers on new 
     await expect(page).toHaveURL(/\/orders\/new$/)
 })
 
-test('creates a zero physical count', async ({ page }) => {
+test('deletes completed and draft stock counts from the detail screen', async ({ page }) => {
     await login(page)
     await page.goto('/stock-audits/new')
     await choose(page, 'field-stock_location_id')
@@ -736,7 +804,42 @@ test('creates a zero physical count', async ({ page }) => {
     await page.getByRole('button', { name: 'Complete', exact: true }).click()
     await page.getByRole('button', { name: 'Confirm complete', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
+    const completed = page.url()
+    await page.getByRole('button', { name: 'Delete stock count', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('Any posted adjustments stay in the stock ledger.')
+    await page.getByRole('button', { name: 'Confirm delete stock count', exact: true }).click()
+    await expect(page).toHaveURL(/\/stock-audits$/)
+    const deleted = await page.request.get(new URL(completed).pathname.replace('/stock-audits/', '/api/inventory/stock-audits/'))
+    expect(deleted.status()).toBe(404)
 
+    const draft = await page.request.post('/api/inventory/stock-audits', {
+        data: { stock_location_id: 1, items: [{ product_id: 1, quantity: 3 }] },
+    })
+    expect(draft.status()).toBe(201)
+    const count = (await draft.json()).data
+    await page.goto(`/stock-audits/${count.id}`)
+    await page.getByRole('button', { name: 'Delete stock count', exact: true }).click()
+    await expect(page.getByRole('heading', { name: `Delete ${count.number}?`, exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Keep stock count', exact: true }).click()
+    await page.getByRole('button', { name: 'Delete stock count', exact: true }).click()
+    await page.getByRole('button', { name: 'Confirm delete stock count', exact: true }).click()
+    await expect(page).toHaveURL(/\/stock-audits$/)
+    await expect(page.getByRole('link', { name: count.number, exact: true })).toHaveCount(0)
+})
+
+test('confirms stock adjustment deletion from the detail screen', async ({ page }) => {
+    await login(page)
+    const response = await page.request.post('/api/inventory/stock-adjustments', {
+        data: { product_id: 1, stock_location_id: 1, quantity: 2 },
+    })
+    expect(response.status()).toBe(201)
+    const { id } = (await response.json()).data
+    await page.goto(`/stock-adjustments/${id}`)
+    await page.getByRole('button', { name: 'Delete stock adjustment', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('reverses the adjustment’s effect on stock')
+    await page.getByRole('button', { name: 'Confirm delete stock adjustment', exact: true }).click()
+    await expect(page).toHaveURL(/\/stock-adjustments$/)
+    expect((await page.request.get(`/api/inventory/stock-adjustments/${id}`)).status()).toBe(404)
 })
 
 test('uses a flat product catalog with no variation entry points', async ({ page, request }) => {
@@ -759,6 +862,8 @@ test('uses a flat product catalog with no variation entry points', async ({ page
 test('dashboard metrics, backorders, reorder drafts and browser preferences', async ({ page, request }) => {
     await login(page)
     await expect(page.getByTestId('dashboard-metric-products')).toContainText('1')
+    await expect(page.getByRole('link', { name: 'Categories', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Stock by category', exact: true })).toHaveCount(0)
     await expect(page.getByTestId('dashboard-metric-value')).toContainText('$2.50')
     await expect(page.getByTestId('dashboard-metric-revenue')).toContainText('€5.00')
     await expect(page.getByRole('heading', { name: 'Backordered Inventory', exact: true })).toBeVisible()
@@ -829,6 +934,7 @@ test('dashboard backorders paginate and download all items as CSV', async ({ pag
 test('links a primary supplier and reviews replenishment before creating a draft', async ({ page, request }) => {
     await login(page)
     await page.goto('/products/1')
+    await page.getByRole('tab', { name: 'Vendors', exact: true }).click()
     await page.getByRole('button', { name: '+ Link supplier', exact: true }).click()
     await choose(page, 'catalog-supplier')
     await page.locator('#catalog-cost').fill('0.50')
@@ -865,7 +971,8 @@ test('links a primary supplier and reviews replenishment before creating a draft
     await expect(page.getByRole('heading', { name: 'No replenishment needed', exact: true })).toBeVisible()
 })
 
-test('bulk adjusts prices, duplicates a product and configures warehouse levels', async ({ page, request }) => {
+test('bulk adjusts prices and configures warehouse levels', async ({ page, request, baseURL }) => {
+    await page.context().addCookies([{ name: 'inventory-warehouse', value: '1', url: baseURL! }])
     await login(page)
     await page.goto('/products')
     await page.getByRole('checkbox', { name: 'Select Red brick', exact: true }).check()
@@ -874,23 +981,47 @@ test('bulk adjusts prices, duplicates a product and configures warehouse levels'
     await page.getByRole('button', { name: 'Confirm bulk price', exact: true }).click()
     await expect(page.getByText('1.38', { exact: true })).toBeVisible()
     await page.goto('/products/1')
-    await page.getByRole('button', { name: 'Duplicate product', exact: true }).click()
-    await page.getByLabel('New SKU', { exact: true }).fill('COPY-RED')
-    await page.getByRole('button', { name: 'Create product copy', exact: true }).click()
-    await expect(page).toHaveURL(/\/products\/2$/)
-    const saveLevels = page.getByRole('button', { name: 'Save Main warehouse levels', exact: true })
-    const levels = page.locator('form').filter({ has: saveLevels })
-    await levels.getByLabel('min stock', { exact: true }).fill('5')
-    await levels.getByLabel('max stock', { exact: true }).fill('20')
-    await saveLevels.click()
-    await page.getByRole('combobox', { name: 'Active location', exact: true }).selectOption('1')
-    await page.goto('/stock-balances')
-    await expect
-        .poll(async () => {
-            const state = await (await request.get(`${backend}/__state`)).json()
-            return state.requests.some((r: any) => r.path === '/api/v1/stock-balances' && r.query.warehouse_id === '1')
-        })
-        .toBe(true)
+    await expect(page.getByRole('button', { name: 'Duplicate product', exact: true })).toHaveCount(0)
+    const locations = page.getByRole('table', { name: 'Inventory by location' })
+    const inventory = page.getByRole('tabpanel', { name: 'Inventory', exact: true })
+    await expect(inventory.locator('#inventory-settings').getByRole('table', { name: 'Inventory by location' })).toBeVisible()
+    for (const tab of ['Pricing', 'Vendors', 'Attachments', 'Related Records']) {
+        await page.getByRole('tab', { name: tab, exact: true }).click()
+        await expect(locations).toBeHidden()
+    }
+    await page.getByRole('tab', { name: 'Inventory', exact: true }).click()
+    await expect(locations).toBeVisible()
+    await expect(locations.getByRole('columnheader')).toHaveText([
+        'Location', 'On hand', 'Committed', 'Available', 'On order', 'Backordered', 'Actions',
+    ])
+    const editLevels = locations.getByRole('button', { name: 'Edit stock settings for Main warehouse' })
+    await editLevels.click()
+    const levels = page.getByRole('dialog', { name: 'Main warehouse stock settings' })
+    await levels.getByLabel('Minimum stock').fill('5')
+    await levels.getByLabel('Maximum stock').fill('20')
+    await levels.getByLabel('Reorder point').fill('8')
+    await levels.getByLabel('Reorder quantity').fill('12')
+    await levels.getByRole('button', { name: 'Save settings' }).click()
+    await expect(levels).toBeHidden()
+    await editLevels.click()
+    await expect(levels.getByLabel('Minimum stock')).toHaveValue('5')
+    await expect(levels.getByLabel('Maximum stock')).toHaveValue('20')
+    await expect(levels.getByLabel('Reorder point')).toHaveValue('8')
+    await expect(levels.getByLabel('Reorder quantity')).toHaveValue('12')
+    await levels.getByLabel('Minimum stock').fill('9')
+    await levels.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await editLevels.click()
+    await expect(levels.getByLabel('Minimum stock')).toHaveValue('5')
+    await levels.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.getByRole('combobox', { name: 'Active location', exact: true })).toHaveCount(0)
+    await page.goto('/stock-balances?warehouse_id=1')
+    await page.goto('/stock-movements')
+    const state = await (await request.get(`${backend}/__state`)).json()
+    for (const resource of ['products', 'stock-balances', 'stock-movements']) {
+        const calls = state.requests.filter((entry: any) => entry.path === `/api/v1/${resource}` && entry.method === 'GET')
+        expect(calls.length).toBeGreaterThan(0)
+        expect(calls.every((entry: any) => !('warehouse_id' in entry.query))).toBe(true)
+    }
 })
 
 test('records and reviews a manual stock count without a scheduling page', async ({ page }) => {
@@ -1507,6 +1638,7 @@ test('uses four-decimal money throughout forms while showing two decimals and pr
     const product = (await seeded.json()).data
     await login(page)
     await page.goto(`/products/${product.id}/edit`)
+    await page.getByRole('tab', { name: 'Pricing', exact: true }).click()
     await expect(page.getByLabel('Selling price', { exact: true })).toHaveValue('1.23')
     await expect(page.getByLabel('Cost', { exact: true })).toHaveValue('0.12')
     await page.getByLabel('Cost', { exact: true }).focus()
@@ -1519,6 +1651,7 @@ test('uses four-decimal money throughout forms while showing two decimals and pr
         cost: '0.1235',
     })
     await page.goto(`/products/${product.id}/edit`)
+    await page.getByRole('tab', { name: 'Pricing', exact: true }).click()
     await page.getByLabel('Selling price', { exact: true }).fill('.5555555555')
     await page.keyboard.press('Tab')
     await expect(page.getByLabel('Selling price', { exact: true })).toHaveValue('0.56')

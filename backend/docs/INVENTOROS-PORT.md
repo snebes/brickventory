@@ -44,10 +44,10 @@ Unsupported document, action, receipt, and line fields return 422.
 All lists support `date_from`/`date_to` (inclusive creation dates), `sort_by`
 (`id`, `created_at`, plus `name` for named masters and `sku` for products),
 and `sort_dir` (`asc`/`desc`). Search matches product name/SKU/description/barcode,
-contact name/email/code, location name/code, category/warehouse name, or document
+contact name/email/code, location name/code, warehouse name, or document
 number. `is_active` filters products and suppliers.
 Document lists accept `status` and `supplier_id`. Product lists
-accept `category_id`, `low_stock`, `location_id`, and `warehouse_id`. Variant lists
+accept `low_stock`, `location_id`, and `warehouse_id`. Variant lists
 accept `parent_id`. Location lists accept `warehouse_id`. Stock lists accept
 `product_id` and `location_id` (physical product IDs).
 
@@ -55,8 +55,7 @@ accept `parent_id`. Location lists accept `warehouse_id`. Stock lists accept
 
 | Resource | Operations and behavior |
 | --- | --- |
-| `products` | CRUD, SKU/barcode uniqueness, prices/costs, minimum stock, category, unit, metadata, activation |
-| `categories` | CRUD with parent categories and cycle prevention |
+| `products` | CRUD, SKU/barcode uniqueness, prices/costs, minimum stock, unit, metadata, activation |
 | `warehouses` | Name-only CRUD; existing address/contact data retained privately |
 | `locations` | CRUD with warehouse, parent location, aisle/shelf/bin metadata and cycle prevention |
 | `suppliers` | CRUD, unique optional code, full address/contact fields, website, rating, payment terms, currency, metadata |
@@ -157,7 +156,7 @@ Current inventory operations use product quantities by location. Batch identifie
   JPEG, PNG, WebP and PDF are accepted, up to 5 MB each/20 attachments per product.
   Files are stored transactionally in the database and require API authentication.
 - `GET /orders/{id}/invoice` and `GET /purchase-orders/{id}/document` download PDFs.
-- `POST /orders/{id}/email-invoice` and `POST /purchase-orders/{id}/email` queue PDFs.
+- `POST /purchase-orders/{id}/email` queues a purchase order PDF.
   Email actions and purchase-order `send` accept optional `to`, `cc` (up to ten
   addresses), and `message`. Defaults use the contact email on file.
 
@@ -200,7 +199,7 @@ creates uniquely named fixtures, and must not target an application database.
 
 `GET /api/v1/dashboard` is authenticated and returns a single `data` snapshot with
 `generatedAt` (UTC), `currency`, `stats`, `recentProducts`, `lowStockProducts`,
-`reorderSuggestions`, `recentOrders`, `recentPurchaseOrders`, `stockByCategory`,
+`reorderSuggestions`, `recentOrders`, `recentPurchaseOrders`,
 `topProducts`, `stockMovements`, and `recentActivity`. The response is not cached.
 It uses grouped balance/movement queries and streams document rows; it does not
 load full entity graphs or issue a query for every displayed product.
@@ -342,8 +341,8 @@ The continuation adds these authenticated APIs and matching Nuxt controls:
 - `POST /products/{id}/duplicate` accepts a new `sku` and optional `name`. Copies
   product details/prices, but starts with zero stock and independent
   barcode, supplier links and attachments.
-- `POST /products/bulk/{price|category|delete|export}` accepts 1–500 unique root
-  product `ids`. Category requires `category_id`; price requires `type`
+- `POST /products/bulk/{price|delete|export}` accepts 1–500 unique root
+  product `ids`. Price requires `type`
   (`fixed` or `percentage`) and a signed decimal-string `value`. Changes are atomic,
   use exact decimal rounding, clamp prices at zero, and retain existing deletion
   guards. Export downloads only selected products and neutralizes CSV formulas.
@@ -399,7 +398,7 @@ checkpoint. `GET .../{uuid}/errors` downloads the first failing row/message as C
 All routes use the existing shared-token security; no source-file download is exposed.
 
 Headers include `sku` (required), `name` (required for new products), `description`,
-`price`, `cost`, `barcode`, `min_stock`, `is_active`, `category_id`, `unit`, `tracking`,
+`price`, `cost`, `barcode`, `min_stock`, `is_active`, `unit`, `tracking`,
 `reorder_point`, `reorder_quantity`, and `max_stock`. SKUs upsert products, including former variants. Counts represent processed CSV rows, including updates, rather
 than newly created or distinct products. Stock is not imported through these fields.
 
@@ -727,7 +726,7 @@ validation for tracked products remains enforced; missing trace data is never fa
 quantity displayed in the inventory list. The aggregate includes all locations,
 or only the selected `warehouse_id` when scoped. Products with no balances sort
 as zero, and negative quantities sort numerically. The database orders before
-pagination, with product ID as a stable tie breaker. Existing search/date/category/
+pagination, with product ID as a stable tie breaker. Existing search/date/
 visibility/low-stock filters remain in effect. No schema migration is needed.
 
 

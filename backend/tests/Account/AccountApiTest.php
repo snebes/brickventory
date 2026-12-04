@@ -6,7 +6,7 @@ namespace App\Tests\Account;
 
 use App\Entity\Account\User;
 use App\Entity\Account\UserSession;
-use App\Entity\Inventory\Category;
+use App\Entity\Inventory\SalesChannel;
 use App\Security\Accounts;
 use Doctrine\ORM\Tools\SchemaTool;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -26,7 +26,7 @@ final class AccountApiTest extends WebTestCase
         $this->client->disableReboot();
         $em = self::getContainer()->get('doctrine')->getManager();
         $em->getConfiguration()->setUseSchemaEditorApi(true);
-        (new SchemaTool($em))->createSchema([$em->getClassMetadata(User::class), $em->getClassMetadata(UserSession::class), $em->getClassMetadata(Category::class)]);
+        (new SchemaTool($em))->createSchema([$em->getClassMetadata(User::class), $em->getClassMetadata(UserSession::class), $em->getClassMetadata(SalesChannel::class)]);
     }
 
     public function testAdminCreatesATemporaryAccountAndOnlyNamedUsersCanManageTheirAccount(): void
@@ -61,7 +61,7 @@ final class AccountApiTest extends WebTestCase
 
         $regular = $this->login($body['email'], 'Changed passphrase now');
         self::assertFalse($regular['user']['mustChangePassword']);
-        $this->call('GET', 'categories', [], 200, $regular['token']);
+        $this->call('GET', 'sales-channels', [], 200, $regular['token']);
         $this->call('POST', 'admin/users', $body, 403, $regular['token']);
         self::assertSame('Updated name', $this->call('PATCH', 'account', ['name' => 'Updated name'], 200, $regular['token'])['user']['name']);
         $expired = $this->login($body['email'], 'Changed passphrase now')['token'];

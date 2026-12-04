@@ -30,10 +30,6 @@ final class ProductOperations
             $this->em->refresh($source, LockMode::PESSIMISTIC_WRITE);
             $body = array_intersect_key($source->details, array_flip(['unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock']));
             $body += ['sku' => $data['sku'] ?? '', 'name' => $data['name'] ?? $source->name.' (copy)', 'description' => $source->description, 'price' => $source->price, 'cost' => $source->cost, 'min_stock' => $source->minStock, 'is_active' => $source->isActive];
-            if ($source->category) {
-                $body['category_id'] = $source->category->id;
-            }
-
             // Identity, stock, supplier links, barcodes and attachments are independent.
             return $this->inventory->view($this->inventory->create('products', $body));
         });
@@ -42,7 +38,7 @@ final class ProductOperations
     public function bulk(string $action, array $data): array
     {
         $this->fields($data, match ($action) {
-            'category' => ['ids', 'category_id'], 'price' => ['ids', 'type', 'value'], 'delete', 'export' => ['ids'], default => throw new UnprocessableEntityHttpException('Unknown bulk action.'),
+            'price' => ['ids', 'type', 'value'], 'delete', 'export' => ['ids'], default => throw new UnprocessableEntityHttpException('Unknown bulk action.'),
         });
         $ids = $data['ids'] ?? [];
         if (!$ids || !array_is_list($ids) || count($ids) > 500 || count(array_unique($ids)) !== count($ids)) {
@@ -63,8 +59,6 @@ final class ProductOperations
             foreach ($products as $p) {
                 if ('delete' === $action) {
                     $this->inventory->delete('products', $p->id);
-                } elseif ('category' === $action) {
-                    $this->inventory->update('products', $p->id, ['category_id' => $data['category_id'] ?? throw new UnprocessableEntityHttpException('Choose a category.')]);
                 } else {
                     $value = $data['value'] ?? '';
                     if (!in_array($data['type'] ?? '', ['fixed', 'percentage'], true)) {

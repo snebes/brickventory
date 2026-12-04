@@ -26,6 +26,10 @@ class ItemFulfillment
     #[ORM\JoinColumn(nullable: false, onDelete: 'RESTRICT')]
     public Location $location;
 
+    #[ORM\ManyToOne(targetEntity: Warehouse::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    public ?Warehouse $warehouse = null;
+
     #[ORM\Column(type: 'string', length: 100, unique: true)]
     public string $number = '';
 

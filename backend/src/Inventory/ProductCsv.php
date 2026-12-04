@@ -8,7 +8,7 @@ namespace App\Inventory;
 
 final class ProductCsv
 {
-    private const FIELDS = ['sku', 'name', 'description', 'price', 'cost', 'barcode', 'min_stock', 'is_active', 'category_id', 'unit', 'tracking', 'reorder_point', 'reorder_quantity', 'max_stock'];
+    private const FIELDS = ['sku', 'name', 'description', 'price', 'cost', 'barcode', 'min_stock', 'is_active', 'unit', 'tracking', 'reorder_point', 'reorder_quantity', 'max_stock'];
 
     public function header(array $header): array
     {
@@ -35,7 +35,7 @@ final class ProductCsv
         if ('' === trim($row['sku'])) {
             throw new ProductImportRowException($number, 'SKU is required.');
         }
-        foreach (['min_stock', 'category_id', 'reorder_point', 'reorder_quantity', 'max_stock'] as $key) {
+        foreach (['min_stock', 'reorder_point', 'reorder_quantity', 'max_stock'] as $key) {
             if (!isset($row[$key])) {
                 continue;
             }

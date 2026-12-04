@@ -8,7 +8,6 @@ const api = useInventoryApi()
 const action = ref('price'),
     type = ref('percentage'),
     value = ref(''),
-    category = ref<number | ''>(''),
     error = ref(''),
     busy = ref(false),
     confirm = ref(false)
@@ -18,7 +17,6 @@ async function submit() {
     try {
         const body: Record<string, any> = { ids: props.ids }
         if (action.value === 'price') Object.assign(body, { type: type.value, value: value.value })
-        if (action.value === 'category') body.category_id = category.value
         if (action.value === 'export') {
             const blob = await api.request<Blob>('products/bulk/export', { method: 'POST', body, responseType: 'blob' })
             const url = URL.createObjectURL(blob),
@@ -47,7 +45,6 @@ async function submit() {
                 <label
                     >Bulk operation<select v-model="action" @change="confirm = false">
                         <option value="price">Adjust prices</option>
-                        <option value="category">Change category</option>
                         <option value="export">Export selected</option>
                         <option value="delete">Delete selected</option>
                     </select></label
@@ -65,10 +62,6 @@ async function submit() {
                             required
                             placeholder="10 or -5.00" /></label
                 ></template>
-                <div v-if="action === 'category'">
-                    <label for="bulk-category">Category</label
-                    ><InventorySelect id="bulk-category" v-model="category" resource="categories" required />
-                </div>
             </div>
             <button :disabled="busy || ids.length > 500" type="submit">Review bulk operation</button>
         </form>

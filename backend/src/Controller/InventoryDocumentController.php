@@ -35,11 +35,10 @@ final class InventoryDocumentController extends AbstractController
         return $this->json(['data' => $this->inventory->view($this->delivery->sendPurchaseOrder($id, $payload))]);
     }
 
-    #[Route('/email', methods: ['POST'])]
-    #[Route('/email-invoice', methods: ['POST'])]
-    public function email(string $resource, int $id, #[MapRequestPayload(acceptFormat: 'json', serializationContext: ['allow_extra_attributes' => false])] DocumentEmailPayload $payload = new DocumentEmailPayload()): JsonResponse
+    #[Route('/email', methods: ['POST'], requirements: ['resource' => 'purchase-orders'])]
+    public function emailPurchaseOrder(int $id, #[MapRequestPayload(acceptFormat: 'json', serializationContext: ['allow_extra_attributes' => false])] DocumentEmailPayload $payload = new DocumentEmailPayload()): JsonResponse
     {
-        $this->delivery->email($this->inventory->get($resource, $id), $payload);
+        $this->delivery->emailPurchaseOrder($this->inventory->get('purchase-orders', $id), $payload);
 
         return $this->json(['message' => 'Document queued for delivery.'], 202);
     }

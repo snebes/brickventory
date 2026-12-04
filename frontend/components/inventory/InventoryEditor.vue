@@ -6,6 +6,7 @@ import { emptyPurchaseOrderLine } from '~/shared/purchaseOrders'
 import { inventoryResources, type InventoryRecord, type InventoryLine } from '~/shared/inventory'
 import { formValues, formPayload, linePayload, errorMessage, canEdit } from '~/utils/inventory'
 import InventoryFields from './InventoryFields.vue'
+import ProductInformation from './ProductInformation.vue'
 import InventoryLines from './InventoryLines.vue'
 const props = defineProps<{ resource: string; id?: string }>()
 const config = inventoryResources[props.resource]!
@@ -145,7 +146,8 @@ async function save() {
             <div>
                 <p class="eyebrow">{{ config.title }}</p>
                 <h1>{{ id ? 'Edit' : 'New' }} {{ config.singular.toLowerCase() }}</h1>
-                <p>{{ config.description }}</p>
+                <p v-if="resource === 'products' && record?.name">{{ record.name }}</p>
+                <p v-else-if="resource !== 'products'">{{ config.description }}</p>
             </div>
             <div v-if="resource === 'purchase-orders'" class="actions">
                 <NuxtLink class="button" :to="id ? `/purchase-orders/${id}` : '/purchase-orders'"
@@ -154,11 +156,17 @@ async function save() {
                     Save
                 </button>
             </div>
+            <div v-if="resource === 'products' && !loadError" class="actions">
+                <NuxtLink class="button" :to="id ? `/products/${id}` : '/products'">Cancel</NuxtLink>
+                <button type="submit" form="inventory-editor-form" class="primary" :disabled="busy">
+                    {{ busy ? 'Saving…' : 'Save product' }}
+                </button>
+            </div>
         </header>
         <div v-if="loadError" class="error" role="alert">
             {{ errorMessage(loadError) }} <NuxtLink :to="`/${resource}`">Return to list</NuxtLink>
         </div>
-        <form id="inventory-editor-form" v-else class="panel editor" @submit.prevent="save">
+        <form id="inventory-editor-form" v-else :class="{ 'panel editor': resource !== 'products' }" @submit.prevent="save">
             <PurchaseOrderEditorFields
                 v-if="resource === 'purchase-orders'"
                 v-model="values"
@@ -184,6 +192,7 @@ async function save() {
                     <InventoryFields v-model="values" :fields="orderSummaryFields" :disabled="busy" />
                 </aside>
             </div>
+            <ProductInformation v-else-if="resource === 'products'" v-model="values" :disabled="busy" />
             <InventoryFields
                 v-else
                 v-model="values"
@@ -213,7 +222,7 @@ async function save() {
                     >View latest purchase order</NuxtLink
                 >
             </p>
-            <footer class="form-footer">
+            <footer v-if="resource !== 'products'" class="form-footer">
                 <NuxtLink class="button" :to="id ? `/${resource}/${id}` : `/${resource}`">Cancel</NuxtLink
                 ><button class="primary" :disabled="busy || poLookupBusy">
                     {{ busy ? 'Saving…' : `Save ${config.singular.toLowerCase()}` }}

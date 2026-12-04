@@ -2,7 +2,6 @@
 import InventoryMoneyInput from './InventoryMoneyInput.vue'
 import type { InventoryRecord } from '~/shared/inventory'
 import { errorMessage, label } from '~/utils/inventory'
-import InventorySelect from './InventorySelect.vue'
 const props = defineProps<{ resource: string; record: InventoryRecord; action: string }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const api = useInventoryApi(),
@@ -24,12 +23,10 @@ const entries = ref(
     (props.record.items || []).map((line) => ({
         ...line,
         selectedQuantity: props.action === 'ship' ? Math.max(0, line.quantity - (line.shipped_quantity || 0)) : 0,
-        location: props.resource === 'purchase-orders' ? props.record.details?.location_id || '' : '',
     })),
 )
-const isReceipt = computed(() => props.action === 'receive' && props.resource === 'purchase-orders')
 const isShipment = computed(() => props.action === 'ship' && props.resource === 'orders')
-const isMail = computed(() => ['send', 'email', 'email-invoice'].includes(props.action))
+const isMail = computed(() => ['send', 'email'].includes(props.action))
 onMounted(() => dialog.value?.showModal())
 async function submit() {
     busy.value = true
@@ -56,20 +53,10 @@ async function submit() {
                     : {}),
                 ...(values.message ? { message: values.message } : {}),
             }
-        if (isReceipt.value || isShipment.value) {
+        if (isShipment.value) {
             body.items = entries.value
                 .filter((line) => line.selectedQuantity > 0)
-                .map((line) => {
-                    const result: Record<string, any> = {
-                        id: line.id,
-                        [isReceipt.value ? 'quantity_to_receive' : 'quantity']: Number(line.selectedQuantity),
-                    }
-                    if (isReceipt.value) {
-                        if (!line.location) throw new Error('Choose a receiving location for every selected line.')
-                        result.receiving_location_id = Number(line.location)
-                    }
-                    return result
-                })
+                .map((line) => ({ id: line.id, quantity: Number(line.selectedQuantity) }))
             if (!body.items.length) throw new Error('Enter a quantity on at least one line.')
         }
         if (isShipment.value || (props.action === 'ship' && props.resource === 'stock-transfers')) {
@@ -85,10 +72,7 @@ async function submit() {
     }
 }
 function maximum(line: any) {
-    if (isReceipt.value && line.closed) return 0
-    return isReceipt.value
-        ? line.quantity - (line.received_quantity || 0)
-        : line.quantity - (line.shipped_quantity || 0)
+    return line.quantity - (line.shipped_quantity || 0)
 }
 </script>
 <template>
@@ -98,7 +82,7 @@ function maximum(line: any) {
                 <h2 id="action-title">{{ label(action) }} {{ record.number || `#${record.id}` }}</h2>
                 <button type="button" aria-label="Close dialog" :disabled="busy" @click="emit('close')">×</button>
             </header>
-            <p v-if="!isReceipt && !isShipment && !isMail && !['pay', 'refund'].includes(action)">
+            <p v-if="!isShipment && !isMail && !['pay', 'refund'].includes(action)">
                 Confirm this action for {{ record.number || `record #${record.id}` }}.
             </p>
             <div v-if="['pay', 'refund'].includes(action)" class="form-grid">
@@ -119,7 +103,7 @@ function maximum(line: any) {
                 <label>Tracking number<input v-model="values.tracking_number" /></label
                 ><label>Carrier<input v-model="values.carrier" /></label>
             </div>
-            <template v-if="isReceipt || isShipment"
+            <template v-if="isShipment"
                 ><p>Enter quantities for selected lines. Leave other quantities at zero.</p>
                 <fieldset v-for="line in entries" :key="line.id" class="line-card" :disabled="busy">
                     <legend>Line {{ line.id }} · Product #{{ line.product_id }}</legend>
@@ -133,15 +117,6 @@ function maximum(line: any) {
                                 step="1"
                                 required
                         /></label>
-                        <div v-if="!isShipment" class="field">
-                            <label :for="`receive-${line.id}`">Receiving location</label
-                            ><InventorySelect
-                                :id="`receive-${line.id}`"
-                                v-model="line.location"
-                                resource="stock-posting"
-                                :required="line.selectedQuantity > 0"
-                            />
-                        </div>
                     </div></fieldset
             ></template>
             <p v-if="error" class="error" role="alert">{{ error }}</p>

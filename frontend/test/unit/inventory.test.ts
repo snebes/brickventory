@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { formPayload, formValues, linePayload, workflowActions, canEdit, label } from '../../utils/inventory'
 import { inventoryResources, navigation } from '../../shared/inventory'
 
+it('uses the order date column on the purchase orders list', () => {
+    const columns = inventoryResources['purchase-orders']!.columns
+    expect(columns).toContain('order_date')
+    expect(columns).not.toContain('created_at')
+})
+
 describe('Symfony inventory form contracts', () => {
     it('preserves money strings and converts identifiers and booleans', () => {
         const fields = inventoryResources.products!.fields
@@ -12,12 +18,10 @@ describe('Symfony inventory form contracts', () => {
             price: '0.10',
             cost: '0.00',
             min_stock: '3',
-            category_id: '2',
         }
         expect(formPayload(fields, values)).toMatchObject({
             price: '0.10',
             min_stock: 3,
-            category_id: 2,
             is_active: true,
         })
         expect(formPayload(fields, values)).not.toHaveProperty('stock')

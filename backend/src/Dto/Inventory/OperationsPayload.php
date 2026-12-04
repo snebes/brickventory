@@ -13,7 +13,6 @@ final readonly class OperationsPayload
     public function __construct(
         #[Assert\Count(max: 500), Assert\All([new Assert\Type('integer'), new Assert\Positive()]), Assert\Unique]
         public ?array $ids = null,
-        public ?int $category_id = null,
         #[Assert\Length(max: 100)] public ?string $sku = null,
         #[Assert\Length(max: 255)] public ?string $name = null,
         public ?string $type = null,

@@ -158,7 +158,7 @@ final class PurchaseOrderStorage
         $details = $header->extraDetails;
         $keys = $details['_fields'] ?? [];
         unset($details['_fields']);
-        $values = ['warehouse_id' => $header->warehouse?->id, 'receiving_bin_id' => $header->receivingBin?->id, 'order_date' => $header->orderDate?->format('Y-m-d'), 'expected_date' => $header->expectedReceiptDate?->format('Y-m-d'), 'currency' => $header->currencyCode, 'payment_terms' => $header->paymentTerms, 'notes' => $header->memo, 'tax' => $this->money($header->taxAmount), 'shipping' => $this->money($header->shippingAmount), 'discount_type' => $header->discountType, 'discount_value' => $this->money($header->discountValue), 'next_line_id' => $header->nextLineKey];
+        $values = ['warehouse_id' => $header->warehouse?->id, 'order_date' => $header->orderDate?->format('Y-m-d'), 'expected_date' => $header->expectedReceiptDate?->format('Y-m-d'), 'currency' => $header->currencyCode, 'payment_terms' => $header->paymentTerms, 'notes' => $header->memo, 'tax' => $this->money($header->taxAmount), 'shipping' => $this->money($header->shippingAmount), 'discount_type' => $header->discountType, 'discount_value' => $this->money($header->discountValue), 'next_line_id' => $header->nextLineKey];
         foreach ($keys as $key) {
             if (array_key_exists($key, $values)) {
                 $details[$key] = $values[$key];
@@ -267,7 +267,6 @@ final class PurchaseOrderStorage
         $header->vendorNumber = $po->vendorNumber;
         $header->vendorNumberKey = $po->vendorNumberKey;
         $header->warehouse = !empty($po->details['warehouse_id']) ? $em->getReference(Warehouse::class, $po->details['warehouse_id']) : (!empty($po->details['location_id']) ? $em->find(Location::class, $po->details['location_id'])?->warehouse : null);
-        $header->receivingBin = isset($po->details['receiving_bin_id']) ? $em->getReference(Location::class, $po->details['receiving_bin_id']) : null;
         $header->orderDate = !empty($po->details['order_date']) ? new \DateTimeImmutable($po->details['order_date']) : $po->createdAt->setTime(0, 0);
         $header->expectedReceiptDate = !empty($po->details['expected_date']) ? new \DateTimeImmutable($po->details['expected_date']) : null;
         $header->currencyCode = $po->details['currency'] ?? null;
@@ -281,7 +280,7 @@ final class PurchaseOrderStorage
         foreach (['subtotal' => 'subtotal', 'discountTotal' => 'discount', 'taxTotal' => 'tax', 'total' => 'total'] as $prop => $key) {
             $header->$prop = $total[$key];
         }
-        $core = ['warehouse_id', 'receiving_bin_id', 'order_date', 'expected_date', 'currency', 'payment_terms', 'notes', 'tax', 'shipping', 'discount_type', 'discount_value', 'next_line_id'];
+        $core = ['warehouse_id', 'order_date', 'expected_date', 'currency', 'payment_terms', 'notes', 'tax', 'shipping', 'discount_type', 'discount_value', 'next_line_id'];
         $header->extraDetails = array_diff_key($po->details, array_flip([...$core, 'receipts', 'lifecycle_history', 'email_history', 'system_history', 'receipt_history', 'location_history']));
         $header->extraDetails['_fields'] = array_values(array_intersect(array_keys($po->details), $core));
         $header->nextLineKey = max($po->details['next_line_id'] ?? 1, max([0, ...array_column($po->items, 'id')]) + 1);

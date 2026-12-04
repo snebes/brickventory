@@ -38,10 +38,10 @@ the former unrestricted `/api/**` route-rule proxy has been removed.
 ## Screens and workflows
 
 - Dashboard with authenticated backend aggregates, inventory value, monthly revenue,
-  receivables/dead stock, replenishment review, category/movement summaries, recent records,
+  receivables/dead stock, replenishment review, movement summaries, recent records,
   prefilled reorder drafts, and per-browser widget controls. Optional backend
   `INVENTORY_CURRENCY` configures the base currency (USD by default).
-- Products, categories, warehouses, locations, barcode lookup,
+- Products, warehouses, locations, barcode lookup,
   CSV import/export, images/documents, batch/serial balances and movement history.
 - Orders with line pricing, taxes/discounts, open-order editing, approvals, partial
   manual shipments, tracking details, payments/refunds, returns, PDFs and email.

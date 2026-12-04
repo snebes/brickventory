@@ -10,6 +10,8 @@ import { inventoryResources, type InventoryRecord } from '~/shared/inventory'
 import { errorMessage, display, label, workflowActions, canEdit } from '~/utils/inventory'
 import InventoryBadge from './InventoryBadge.vue'
 import InventoryAction from './InventoryAction.vue'
+import ProductInformation from './ProductInformation.vue'
+import ProductRelatedRecords from './ProductRelatedRecords.vue'
 import InventoryAttachments from './InventoryAttachments.vue'
 import InventorySupplierCatalog from './InventorySupplierCatalog.vue'
 const props = defineProps<{ resource: string; id: string }>()
@@ -61,7 +63,6 @@ const values = computed(() =>
                       'storage_history',
                       'warehouse_name',
                       'is_selectable',
-                      'receiving_bin_id',
                       'stock_mode',
                   ].includes(key) &&
                   value !== null &&
@@ -145,14 +146,20 @@ async function remove() {
         <template v-if="record"
             ><header class="page-header">
                 <div>
-                    <p class="eyebrow">{{ config.singular }}</p>
+                    <p class="eyebrow">{{ resource === 'products' ? 'Inventory item' : config.singular }}</p>
                     <h1>
                         {{ record.name || record.number || `#${record.id}` }}
                         <InventoryBadge v-if="record.status" :value="record.status" />
                     </h1>
-                    <p>{{ record.sku || config.description }}</p>
+                    <p v-if="resource !== 'products'">{{ record.sku || config.description }}</p>
                 </div>
                 <div class="actions">
+                    <button
+                        v-if="(resource === 'stock-adjustments' || (resource === 'stock-audits' && record.can_delete)) && !deleting"
+                        type="button"
+                        class="danger"
+                        @click="deleting = true"
+                    >Delete {{ resource === 'stock-adjustments' ? 'stock adjustment' : 'stock count' }}</button>
                     <NuxtLink
                         v-if="
                             resource === 'orders' &&
@@ -174,29 +181,65 @@ async function remove() {
                         @click="action = value"
                     >
                         {{ label(value) }}</button
-                    ><template v-if="['orders', 'purchase-orders'].includes(resource)"
-                        ><a class="button" :href="`/api/inventory/${resource}/${id}/document`">Download PDF</a
-                        ><button @click="action = resource === 'orders' ? 'email-invoice' : 'email'">
-                            Email document
-                        </button></template
-                    >
+                    ><a
+                        v-if="['orders', 'purchase-orders'].includes(resource)"
+                        class="button"
+                        :href="`/api/inventory/${resource}/${id}/document`"
+                        >Download PDF</a
+                    ><button v-if="resource === 'purchase-orders'" @click="action = 'email'">
+                        Email document
+                    </button>
                 </div>
             </header>
+            <section v-if="resource === 'stock-audits' && deleting" class="panel detail-section" role="alert">
+                <h2>Delete {{ record.number }}?</h2>
+                <p>Deleting this count removes its entries and reviews. Any posted adjustments stay in the stock ledger.</p>
+                <div class="actions">
+                    <button type="button" class="danger" :disabled="busy" @click="remove">
+                        {{ busy ? 'Deleting…' : 'Confirm delete stock count' }}
+                    </button>
+                    <button type="button" :disabled="busy" @click="deleting = false; error = ''">Keep stock count</button>
+                </div>
+                <p v-if="error" class="error">{{ error }}</p>
+            </section>
+            <section v-if="resource === 'stock-adjustments' && deleting" class="panel detail-section" role="alert">
+                <h2>Delete stock adjustment #{{ record.id }}?</h2>
+                <p>This reverses the adjustment’s effect on stock. Both movements remain in the stock ledger.</p>
+                <div class="actions">
+                    <button type="button" class="danger" :disabled="busy" @click="remove">
+                        {{ busy ? 'Deleting…' : 'Confirm delete stock adjustment' }}
+                    </button>
+                    <button type="button" :disabled="busy" @click="deleting = false; error = ''">Keep stock adjustment</button>
+                </div>
+                <p v-if="error" class="error">{{ error }}</p>
+            </section>
             <SalesOrderOverview v-if="resource === 'orders'" :record="record" />
             <section v-if="closingLine" class="panel detail-section" role="alert">
                 <p>Close the remaining quantity on line {{ closingLine }}? Stock stays unchanged.</p>
                 <button :disabled="busy" @click="closeLine">Confirm close line</button
                 ><button :disabled="busy" @click="closingLine = undefined">Keep line open</button>
             </section>
-            <InventoryDuplicate v-if="resource === 'products'" :product-id="record.id" />
-            <InventoryWarehouseLevels v-if="resource === 'products'" :product-id="record.id" />
+            <ProductInformation v-if="resource === 'products'" :record="record">
+                <template #inventory-by-location>
+                    <InventoryWarehouseLevels :product-id="record.id" />
+                </template>
+                <template #vendors>
+                    <InventorySupplierCatalog :product-id="record.id" :default-cost="record.cost" />
+                </template>
+                <template #attachments>
+                    <InventoryAttachments :product-id="record.id" />
+                </template>
+                <template #related-records="{ active }">
+                    <ProductRelatedRecords v-if="active" :product-id="record.id" />
+                </template>
+            </ProductInformation>
             <InventoryCountReview v-if="resource === 'stock-audits'" :record="record" @saved="refresh()" />
             <section v-if="resource === 'locations'" class="panel detail-section">
                 <h2>Location defaults</h2>
                 <button :disabled="busy" @click="setDefaultWarehouse">Set as default location</button>
             </section>
             <PurchaseOrderOverview v-if="resource === 'purchase-orders'" :record="record" />
-            <section v-else-if="resource !== 'orders'" class="panel detail-section">
+            <section v-else-if="!['orders', 'products'].includes(resource)" class="panel detail-section">
                 <h2>Details</h2>
                 <dl class="details-grid">
                     <div v-for="[key, value] in values" :key="key">
@@ -230,8 +273,8 @@ async function remove() {
                                 <th>Quantity</th>
                                 <th>Unit price</th>
                                 <th v-if="resource !== 'orders'">Received</th>
-                                <th v-if="resource === 'orders'">Picked</th>
-                                <th v-if="resource === 'orders'">Packed</th>
+                                <th v-if="resource === 'orders'">Committed</th>
+                                <th v-if="resource === 'orders'">Backordered</th>
                                 <th>Shipped</th>
                                 <th v-if="hasArchivedTracking">Historical tracking</th>
                                 <th v-if="resource === 'orders'">Line status</th>
@@ -249,8 +292,8 @@ async function remove() {
                                 <td>{{ line.quantity }}</td>
                                 <td>{{ displayDecimal(line.unit_price || '—') }}</td>
                                 <td v-if="resource !== 'orders'">{{ line.received_quantity || 0 }}</td>
-                                <td v-if="resource === 'orders'">{{ line.picked_quantity || 0 }}</td>
-                                <td v-if="resource === 'orders'">{{ line.packed_quantity || 0 }}</td>
+                                <td v-if="resource === 'orders'">{{ line.committed_quantity ?? 0 }}</td>
+                                <td v-if="resource === 'orders'">{{ line.backordered_quantity ?? 0 }}</td>
                                 <td>{{ line.shipped_quantity || 0 }}</td>
                                 <td v-if="hasArchivedTracking">{{ [line.batch, ...(line.serials || [])].filter(Boolean).join(', ') || '—' }}</td>
                                 <td v-if="resource === 'orders'">
@@ -349,18 +392,13 @@ async function remove() {
                     ><button :disabled="historyPage * 10 >= historyTotal" @click="historyPage++">Next</button>
                 </div>
             </section>
-            <InventorySupplierCatalog
-                v-if="resource === 'products'"
-                :product-id="record.id"
-                :default-cost="record.cost" />
             <InventorySupplierCatalog v-if="resource === 'suppliers'" :supplier-id="record.id" />
-            <InventoryAttachments v-if="resource === 'products'" :product-id="record.id" />
             <div v-if="resource === 'orders'" class="panel detail-section actions">
                 <button v-if="record.status !== 'cancelled'" @click="action = 'pay'">Record payment</button
                 ><button v-if="Number(record.amount_paid) > 0" @click="action = 'refund'">Record refund</button
                 >
             </div>
-            <section v-if="!config.readonly && resource !== 'stock-adjustments'" class="delete-section">
+            <section v-if="!config.readonly && !['stock-adjustments', 'stock-audits'].includes(resource)" class="delete-section">
                 <button v-if="!deleting" class="subtle danger" @click="deleting = true">
                     Delete {{ config.singular.toLowerCase() }}
                 </button>

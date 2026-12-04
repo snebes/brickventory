@@ -13,6 +13,9 @@ use Doctrine\ORM\Mapping as ORM;
 #[ORM\Table(name: 'inv_movement')]
 class Movement
 {
+    public const ADJUSTMENT_REVERSAL = 'adjustment_reversal';
+    public const ADJUSTMENT_REFERENCE_PREFIX = 'ADJUSTMENT-';
+
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column]

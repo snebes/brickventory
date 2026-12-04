@@ -31,7 +31,6 @@ export function label(key: string): string {
         from_location_id: 'From location',
         to_location_id: 'To location',
         receiving_location_id: 'Receiving location',
-        receiving_bin_id: 'Receiving location',
     }
     if (storage[key]) return storage[key]
     if (key === 'vendor_number') return 'Vendor #'
@@ -216,7 +215,6 @@ export function referenceResource(resource: string, key: string): string | undef
             product_id: 'products',
             supplier_id: 'suppliers',
             warehouse_id: 'locations',
-            category_id: 'categories',
             location_id: 'stock-posting',
             from_location_id: 'stock-posting',
             to_location_id: 'stock-posting',

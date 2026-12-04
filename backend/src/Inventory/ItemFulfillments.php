@@ -11,6 +11,7 @@ use App\Entity\Inventory\ItemFulfillment;
 use App\Entity\Inventory\ItemFulfillmentLine;
 use App\Entity\Inventory\ItemFulfillmentPackage;
 use App\Entity\Inventory\ItemFulfillmentRevision;
+use App\Entity\Inventory\Location;
 use App\Entity\Inventory\Product;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
@@ -73,17 +74,18 @@ final class ItemFulfillments
                 continue;
             }
             $product = $this->em->getReference(Product::class, $line['product_id']);
-            $available = max(0, ($this->ledger->balance($product, $location)?->quantity ?? 0) - $this->ledger->reserved($product, $location));
-            $items[] = ['id' => $line['id'], 'product_id' => $line['product_id'], 'sku' => $line['sku'] ?? $product->sku, 'name' => $line['name'] ?? $product->name, 'ordered_quantity' => $line['quantity'], 'shipped_quantity' => $line['shipped_quantity'] ?? 0, 'allocated_quantity' => $line['picked_quantity'] ?? 0, 'remaining_quantity' => $remaining, 'quantity' => $remaining, 'location_available_quantity' => $available, 'bin_available_quantity' => $available];
+            $available = max(0, ($this->ledger->balance($product, $location)?->quantity ?? 0) - $this->ledger->reserved($product, $location, $order->number)
+                - $this->ownFulfillmentHolds($product, $location, $order->number));
+            $items[] = ['id' => $line['id'], 'product_id' => $line['product_id'], 'sku' => $line['sku'] ?? $product->sku, 'name' => $line['name'] ?? $product->name, 'ordered_quantity' => $line['quantity'], 'shipped_quantity' => $line['shipped_quantity'] ?? 0, 'allocated_quantity' => $line['picked_quantity'] ?? 0, 'remaining_quantity' => $remaining, 'quantity' => $remaining, 'location_available_quantity' => $available];
         }
 
-        return ['order_id' => $order->id, 'order_number' => $order->number, 'customer' => $header->customerName, 'customer_address' => $header->customerAddress, 'sales_channel' => $header->salesChannel?->name, 'channel_order_number' => $header->channelOrderNumber, 'location_id' => $location->id, 'location' => $location->name, 'warehouse' => $location->warehouse?->name, 'edit_token' => SalesOrderWorkflow::token($order), 'fulfillment_date' => date('Y-m-d'), 'items' => $items];
+        return ['order_id' => $order->id, 'order_number' => $order->number, 'customer' => $header->customerName, 'customer_address' => $header->customerAddress, 'sales_channel' => $header->salesChannel?->name, 'channel_order_number' => $header->channelOrderNumber, 'location_id' => $location->warehouse?->id ?? $location->id, 'location' => $location->warehouse?->name ?? $location->name, 'warehouse' => $location->warehouse?->name, 'edit_token' => SalesOrderWorkflow::token($order), 'fulfillment_date' => date('Y-m-d'), 'items' => $items];
     }
 
     public function listing(FulfillmentQuery $query): array
     {
         $this->em = $this->registry->getManager();
-        $qb = $this->em->getRepository(ItemFulfillment::class)->createQueryBuilder('f')->join('f.salesOrder', 's')->join('s.document', 'd')->leftJoin('f.carrier', 'carrier')->addSelect('carrier');
+        $qb = $this->em->getRepository(ItemFulfillment::class)->createQueryBuilder('f')->join('f.salesOrder', 's')->join('s.document', 'd')->leftJoin('f.carrier', 'carrier')->leftJoin('f.warehouse', 'warehouse')->addSelect('carrier', 'warehouse');
         if ($query->order_id) {
             $this->order($query->order_id);
         }
@@ -133,13 +135,13 @@ final class ItemFulfillments
         foreach ($this->storage->rows($this->em, ItemFulfillmentLine::class, ['fulfillment' => $record]) as $line) {
             if (!$line->removedAt && $line->quantity > 0) {
                 $po = $source[$line->salesOrderLine->lineKey] ?? [];
-                $items[] = ['id' => $line->salesOrderLine->lineKey, 'fulfillment_line_id' => $line->id, 'line_key' => $line->lineKey, 'product_id' => $line->product->id, 'sku' => $line->salesOrderLine->skuSnapshot, 'name' => $line->salesOrderLine->nameSnapshot, 'quantity' => $line->quantity, 'unit_rate' => null === $line->unitRate ? null : SalesOrderStorage::money($line->unitRate), 'ordered_quantity' => $po['quantity'] ?? $line->salesOrderLine->quantity, 'other_allocated_quantity' => max(0, ($po['picked_quantity'] ?? 0) - $line->quantity), 'location_id' => $line->location->id, 'location' => $line->location->name, 'serials' => $line->trackingDetails['serials'] ?? [], 'batch' => $line->trackingDetails['batch'] ?? ''];
+                $items[] = ['id' => $line->salesOrderLine->lineKey, 'fulfillment_line_id' => $line->id, 'line_key' => $line->lineKey, 'product_id' => $line->product->id, 'sku' => $line->salesOrderLine->skuSnapshot, 'name' => $line->salesOrderLine->nameSnapshot, 'quantity' => $line->quantity, 'unit_rate' => null === $line->unitRate ? null : SalesOrderStorage::money($line->unitRate), 'ordered_quantity' => $po['quantity'] ?? $line->salesOrderLine->quantity, 'other_allocated_quantity' => max(0, ($po['picked_quantity'] ?? 0) - $line->quantity), 'serials' => $line->trackingDetails['serials'] ?? [], 'batch' => $line->trackingDetails['batch'] ?? ''];
             }
         }
         $history = array_map(static fn ($r) => array_intersect_key($r->payload, array_flip(['created_at', 'before', 'after', 'movement_ids', 'action'])), $this->storage->rows($this->em, ItemFulfillmentRevision::class, ['fulfillment' => $record]));
         $packages = array_map(static fn ($p) => ['id' => $p->id, 'tracking_number' => $p->trackingNumber, 'description' => $p->description, 'weight' => SalesOrderStorage::money($p->weight)], $this->storage->rows($this->em, ItemFulfillmentPackage::class, ['fulfillment' => $record]));
 
-        return ['id' => $record->id, 'number' => $record->number, 'fulfillment_key' => $record->fulfillmentKey, 'status' => $record->status, 'order_id' => $order->id, 'order_number' => $order->number, 'customer' => $record->snapshot['customer_name'] ?? $record->salesOrder->customerName, 'sales_channel' => $record->salesOrder->salesChannel?->name, 'channel_order_number' => $record->salesOrder->channelOrderNumber, 'location_id' => $record->location->id, 'location' => $record->location->name, 'warehouse' => $record->location->warehouse?->name, 'fulfillment_date' => $record->fulfillmentDate?->format('Y-m-d'), 'picked_at' => $record->pickedAt?->format(DATE_ATOM), 'packed_at' => $record->packedAt?->format(DATE_ATOM), 'shipped_at' => $record->shippedAt?->format(DATE_ATOM), 'created_at' => $record->createdAt?->format(DATE_ATOM), 'carrier_id' => $record->carrier?->id, 'carrier' => $record->carrier?->name ?? '', 'tracking_number' => $record->trackingNumber, 'version' => $record->version, 'edit_token' => self::token($record), 'items' => $items, 'packages' => $packages, 'history' => $history, 'can_edit' => 'voided' !== $record->status, 'total_quantity' => array_sum(array_column($items, 'quantity'))];
+        return ['id' => $record->id, 'number' => $record->number, 'fulfillment_key' => $record->fulfillmentKey, 'status' => $record->status, 'order_id' => $order->id, 'order_number' => $order->number, 'customer' => $record->snapshot['customer_name'] ?? $record->salesOrder->customerName, 'sales_channel' => $record->salesOrder->salesChannel?->name, 'channel_order_number' => $record->salesOrder->channelOrderNumber, 'location_id' => $record->warehouse?->id ?? $record->location->id, 'location' => $record->warehouse?->name ?? $record->location->name, 'warehouse' => $record->warehouse?->name, 'fulfillment_date' => $record->fulfillmentDate?->format('Y-m-d'), 'picked_at' => $record->pickedAt?->format(DATE_ATOM), 'packed_at' => $record->packedAt?->format(DATE_ATOM), 'shipped_at' => $record->shippedAt?->format(DATE_ATOM), 'created_at' => $record->createdAt?->format(DATE_ATOM), 'carrier_id' => $record->carrier?->id, 'carrier' => $record->carrier?->name ?? '', 'tracking_number' => $record->trackingNumber, 'version' => $record->version, 'edit_token' => self::token($record), 'items' => $items, 'packages' => $packages, 'history' => $history, 'can_edit' => 'voided' !== $record->status, 'total_quantity' => array_sum(array_column($items, 'quantity'))];
     }
 
     public function create(int $orderId, array $data): ItemFulfillment
@@ -169,6 +171,7 @@ final class ItemFulfillments
             $record = new ItemFulfillment();
             $record->salesOrder = $this->storage->header($order, $this->em);
             $record->location = $record->salesOrder->location;
+            $record->warehouse = $record->location->warehouse;
             if (!$record->location->isSelectable()) {
                 throw new ConflictHttpException('The ship-from location is inactive.');
             }
@@ -496,13 +499,39 @@ final class ItemFulfillments
             return;
         }$this->em->lock($line->product, LockMode::PESSIMISTIC_WRITE);
         $balance = $this->ledger->balance($line->product, $line->location);
-        $reserved = $this->ledger->reserved($line->product, $line->location);
-        if ($exclude && in_array($exclude->status, ['picked', 'packed'], true)) {
-            $reserved -= (int) $this->em->getConnection()->fetchOne('SELECT COALESCE(SUM(quantity-legacy_quantity),0) FROM inv_item_fulfillment_line WHERE id=?', [$line->id ?? 0]);
+        $orderNumber = $line->fulfillment->salesOrder->document->number;
+        $otherReserved = $this->ledger->reserved($line->product, $line->location, $orderNumber);
+        $reserved = $otherReserved + $this->ownFulfillmentHolds($line->product, $line->location, $orderNumber, $exclude ? $line->id : null);
+        if (!$allowNegative && $this->ledger->commitmentsActive()) {
+            // A pick on one line must leave stock already committed to sibling lines.
+            foreach ($this->ledger->commitments($line->product, $line->location) as $id => $commitment) {
+                if ($id !== $line->salesOrderLine->id && $commitment['order_number'] === $orderNumber) {
+                    $reserved += $commitment['quantity'];
+                }
+            }
+            foreach ($this->ledger->fulfillmentHolds($line->product, $line->location) as $hold) {
+                if ($hold['order_number'] === $orderNumber && (int) $hold['sales_order_line_id'] !== $line->salesOrderLine->id) {
+                    $reserved -= (int) $hold['quantity'] - (int) $hold['legacy_quantity'];
+                }
+            }
         }
-        if (!($allowNegative && 'none' === ($line->product->details['tracking'] ?? $line->product->parent?->details['tracking'] ?? 'none')) && $quantity > ($balance?->quantity ?? 0) - $reserved) {
+        $allowNegative = $allowNegative && 0 === $otherReserved
+            && 0 === $this->ownFulfillmentHolds($line->product, $line->location, $orderNumber, excludeFulfillment: $line->fulfillment->id) && 'none' === ($line->product->details['tracking'] ?? $line->product->parent?->details['tracking'] ?? 'none');
+        if (!$allowNegative && $quantity > ($balance?->quantity ?? 0) - $reserved) {
             throw new UnprocessableEntityHttpException('Insufficient unreserved stock for '.$line->product->sku.'.');
         }
+    }
+
+    private function ownFulfillmentHolds(Product $product, Location $location, string $orderNumber, ?int $excludeLine = null, ?int $excludeFulfillment = null): int
+    {
+        $quantity = 0;
+        foreach ($this->ledger->fulfillmentHolds($product, $location) as $hold) {
+            if ($hold['order_number'] === $orderNumber && (int) $hold['id'] !== $excludeLine && (int) $hold['fulfillment_id'] !== $excludeFulfillment) {
+                $quantity += (int) $hold['quantity'] - (int) $hold['legacy_quantity'];
+            }
+        }
+
+        return $quantity;
     }
 
     private function issue(ItemFulfillmentLine $line, int $quantity, Document $order): ?\App\Entity\Inventory\Movement
@@ -511,6 +540,7 @@ final class ItemFulfillments
             return null;
         }
         $movement = $this->ledger->move($line->product, $line->location, -$quantity, 'sale', $order->number, 'Item fulfillment '.$line->fulfillment->number, allowNegative: true);
+        $this->ledger->consumeCommitment($line, $quantity);
         $movement->salesOrderLine = $line->salesOrderLine;
         $movement->itemFulfillmentLine = $line;
 

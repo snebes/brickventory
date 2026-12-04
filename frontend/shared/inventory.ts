@@ -12,6 +12,8 @@ export interface InventoryLine {
     id?: number
     product_id: number | ''
     quantity: number
+    committed_quantity?: number
+    backordered_quantity?: number
     unit_price?: string
     unit_cost?: string
     tax?: string
@@ -64,6 +66,36 @@ const pricing = [
     field('approval_required', 'Require approval', 'checkbox'),
     field('notes', 'Notes', 'textarea'),
 ]
+export const productSections = [
+    {
+        id: 'primary-information',
+        title: 'Primary information',
+        fields: [
+            name,
+            field('sku', 'SKU', 'text', { required: true }),
+            field('barcode', 'Barcode'),
+            field('unit', 'Unit', 'text', { detail: true }),
+            field('description', 'Description', 'textarea'),
+            active,
+        ],
+    },
+    {
+        id: 'inventory-settings',
+        title: 'Inventory',
+        fields: [
+            field('min_stock', 'Minimum stock', 'number'),
+            field('reorder_point', 'Reorder point', 'number', { detail: true }),
+            field('max_stock', 'Target stock', 'number', { detail: true }),
+            field('reorder_quantity', 'Fixed reorder quantity (0 uses shortfall)', 'number', { detail: true }),
+        ],
+    },
+    {
+        id: 'pricing',
+        title: 'Pricing',
+        fields: [field('price', 'Selling price', 'money'), field('cost', 'Cost', 'money')],
+    },
+]
+
 export const inventoryResources: Record<string, Resource> = {
     'item-fulfillments': {
         title: 'Item fulfillments',
@@ -104,21 +136,7 @@ export const inventoryResources: Record<string, Resource> = {
             'price',
             'is_active',
         ],
-        fields: [
-            name,
-            field('sku', 'SKU', 'text', { required: true }),
-            field('barcode', 'Barcode'),
-            field('category_id', 'Category', 'select', { resource: 'categories' }),
-            field('price', 'Selling price', 'money'),
-            field('cost', 'Cost', 'money'),
-            field('min_stock', 'Minimum stock', 'number'),
-            field('reorder_point', 'Reorder point', 'number', { detail: true }),
-            field('max_stock', 'Target stock', 'number', { detail: true }),
-            field('reorder_quantity', 'Fixed reorder quantity (0 uses shortfall)', 'number', { detail: true }),
-            field('unit', 'Unit', 'text', { detail: true }),
-            field('description', 'Description', 'textarea'),
-            active,
-        ],
+        fields: productSections.flatMap((section) => section.fields),
     },
     'sales-channels': {
         title: 'Sales channels',
@@ -165,7 +183,7 @@ export const inventoryResources: Record<string, Resource> = {
         singular: 'Purchase order',
         description: 'Order from suppliers and receive stock into the right location.',
         document: true,
-        columns: ['number', 'vendor_number', 'status', 'supplier_id', 'total', 'created_at'],
+        columns: ['number', 'vendor_number', 'status', 'supplier_id', 'total', 'order_date'],
         statuses: ['pending_receipt', 'partially_received', 'received', 'closed'],
         fields: [
             field('supplier_id', 'Vendor', 'select', { required: true, resource: 'suppliers' }),
@@ -196,17 +214,6 @@ export const inventoryResources: Record<string, Resource> = {
         description: 'Manage storage sites.',
         columns: ['name', 'is_active', 'created_at'],
         fields: [name, active],
-    },
-    categories: {
-        title: 'Categories',
-        singular: 'Category',
-        description: 'Group your inventory into a useful hierarchy.',
-        columns: ['name', 'parent_id'],
-        fields: [
-            name,
-            field('parent_id', 'Parent category', 'select', { resource: 'categories' }),
-            field('description', 'Description', 'textarea', { detail: true }),
-        ],
     },
     'stock-adjustments': {
         title: 'Stock adjustments',
@@ -260,7 +267,7 @@ export const inventoryResources: Record<string, Resource> = {
     },
 }
 export const navigation = [
-    { label: 'Catalog', resources: ['products', 'categories'] },
+    { label: 'Catalog', resources: ['products'] },
     { label: 'Sales', resources: ['orders', 'shipments', 'sales-channels'] },
     { label: 'Purchasing', resources: ['purchase-orders', 'item-receipts', 'replenishment', 'suppliers'] },
     {

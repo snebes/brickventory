@@ -39,13 +39,9 @@ watch(page, load)
                 <span v-if="receipt.warehouse">{{ receipt.warehouse }}</span>
                 <ul>
                     <li v-for="line in receipt.items" :key="line.id">
-                        Line {{ line.id }} · {{ line.quantity_to_receive }} received ·
-                        <InventoryReference
-                            v-if="!receipt.warehouse"
-                            resource="stock-posting"
-                            :id="line.receiving_location_id"
-                        /><span v-if="line.batch"> · Batch {{ line.batch }}</span
-                        ><span v-if="line.serials?.length"> · Serials {{ line.serials.join(', ') }}</span>
+                        Line {{ line.id }} · {{ line.quantity_to_receive }} received
+                        <span v-if="line.batch"> · Batch {{ line.batch }}</span>
+                        <span v-if="line.serials?.length"> · Serials {{ line.serials.join(', ') }}</span>
                     </li>
                 </ul>
             </div>

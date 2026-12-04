@@ -34,7 +34,7 @@ The original `inv_document.items/details` values remain migration archives. They
 
 ## Sales channels and customer snapshots
 
-Sales orders belong to a sales channel and do not require a customer record. Customer name, email and address are transaction snapshots on the order. Saving an order never creates, updates or looks up a customer record. Pick lists, packing slips, order PDFs/emails and new fulfillment snapshots use the saved order fields only.
+Sales orders belong to a sales channel and do not require a customer record. Customer name, email and address are transaction snapshots on the order. Saving an order never creates, updates or looks up a customer record. Pick lists, packing slips, order PDFs and new fulfillment snapshots use the saved order fields only.
 
 - New orders require an active `sales_channel_id`. An edit may keep a now-inactive channel, but changing to an inactive channel is rejected. An unknown channel ID returns 404.
 - Customer name is required on new orders, and cannot be blanked on edit. Name, email and Channel Order # are limited to 255 characters.

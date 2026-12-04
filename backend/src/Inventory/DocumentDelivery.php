@@ -54,34 +54,27 @@ final readonly class DocumentDelivery
     {
         return $this->registry->getManager()->wrapInTransaction(function () use ($id, $options) {
             $document = $this->inventory->action('purchase-orders', $id, 'send', []);
-            $this->email($document, $options);
+            $this->emailPurchaseOrder($document, $options);
 
             return $document;
         });
     }
 
-    public function email(Document $document, DocumentEmailPayload $options = new DocumentEmailPayload()): void
+    public function emailPurchaseOrder(Document $document, DocumentEmailPayload $options = new DocumentEmailPayload()): void
     {
-        $recipient = $options->to ?? ('orders' === $document->kind ? ($document->details['customer_email'] ?? null) : $document->supplier?->email);
+        $recipient = $options->to ?? $document->supplier?->email;
         if (!$recipient || !filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
             throw new UnprocessableEntityHttpException('Document contact must have a valid email.');
         }
         if (!$this->sender || !filter_var($this->sender, FILTER_VALIDATE_EMAIL)) {
             throw new UnprocessableEntityHttpException('INVENTORY_MAIL_FROM is not configured.');
         }
-        if ('purchase-orders' !== $document->kind && !empty($document->details['approval_required']) && ($document->details['approval_status'] ?? '') !== 'approved') {
-            throw new UnprocessableEntityHttpException('Document requires approval.');
-        }
-        $email = (new Email())->from($this->sender)->to($recipient)->subject(('orders' === $document->kind ? 'Sales order ' : 'Purchase order ').$document->number)->cc(...$options->cc)->text($options->message ?: 'Please find the document attached.')->attach($this->pdf($document), $document->number.'.pdf', 'application/pdf');
-        if ('purchase-orders' === $document->kind) {
-            $this->registry->getManager()->wrapInTransaction(function ($em) use ($document, $email, $recipient, $options) {
-                $em->refresh($document, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-                $this->mailer->send($email);
-                $document->details['last_sent_at'] = (new \DateTimeImmutable())->format(DATE_ATOM);
-                $document->details['email_history'][] = ['to' => $recipient, 'cc' => $options->cc, 'created_at' => $document->details['last_sent_at']];
-            });
-        } else {
+        $email = (new Email())->from($this->sender)->to($recipient)->subject('Purchase order '.$document->number)->cc(...$options->cc)->text($options->message ?: 'Please find the document attached.')->attach($this->pdf($document), $document->number.'.pdf', 'application/pdf');
+        $this->registry->getManager()->wrapInTransaction(function ($em) use ($document, $email, $recipient, $options) {
+            $em->refresh($document, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             $this->mailer->send($email);
-        }
+            $document->details['last_sent_at'] = (new \DateTimeImmutable())->format(DATE_ATOM);
+            $document->details['email_history'][] = ['to' => $recipient, 'cc' => $options->cc, 'created_at' => $document->details['last_sent_at']];
+        });
     }
 }

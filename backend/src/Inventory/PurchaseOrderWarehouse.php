@@ -29,34 +29,7 @@ final readonly class PurchaseOrderWarehouse
         return !empty($po->details['location_id']) ? $em->find(Location::class, $po->details['location_id'])?->warehouse : null;
     }
 
-    public function configuredBin(?Document $po, Warehouse $warehouse): ?Location
-    {
-        $explicit = $po?->details['receiving_bin_id'] ?? null;
-        $id = $explicit ?? $warehouse->details['receiving_location_id'] ?? null;
-        $bin = $id ? $this->registry->getManager()->find(Location::class, $id) : null;
-        if ($explicit && $bin?->warehouse?->id !== $warehouse->id) {
-            throw new ConflictHttpException('The receiving bin must belong to the purchase-order location.');
-        }
-
-        return $bin?->warehouse?->id === $warehouse->id ? $bin : null;
-    }
-
     public function postingLocation(Warehouse $warehouse): Location
-    {
-        return $this->resolvePostingLocation($warehouse, null);
-    }
-
-    public function receivingLocation(Document $po): Location
-    {
-        $warehouse = $this->warehouse($po) ?? throw new ConflictHttpException('Select a location on the purchase order before receiving.');
-        if (isset($po->details['stock_location_id'])) {
-            return $this->postingLocation($warehouse);
-        }
-
-        return $this->resolvePostingLocation($warehouse, $po);
-    }
-
-    private function resolvePostingLocation(Warehouse $warehouse, ?Document $legacyOrder): Location
     {
         /** @var EntityManagerInterface $em */
         $em = $this->registry->getManager();
@@ -65,20 +38,22 @@ final readonly class PurchaseOrderWarehouse
         if (!$warehouse->isActive) {
             throw new ConflictHttpException('The selected location is inactive.');
         }
-        $location = $this->configuredBin($legacyOrder, $warehouse);
-        if (!$legacyOrder) {
-            $db = $em->getConnection();
-            $stockPoints = $db->fetchFirstColumn('SELECT DISTINCT l.id FROM inv_location l JOIN inv_balance b ON b.location_id=l.id WHERE l.warehouse_id=? AND b.quantity<>0', [$warehouse->id]);
-            if (count($stockPoints) > 1) {
-                throw new ConflictHttpException('Live stock at this location must be consolidated before processing location-only orders.');
+        $db = $em->getConnection();
+        $stockPoints = $db->fetchFirstColumn('SELECT DISTINCT l.id FROM inv_location l JOIN inv_balance b ON b.location_id=l.id WHERE l.warehouse_id=? AND b.quantity<>0', [$warehouse->id]);
+        if (count($stockPoints) > 1) {
+            throw new ConflictHttpException('Live stock at this location must be consolidated before processing location-only orders.');
+        }
+        $location = null;
+        $pointId = $stockPoints[0] ?? $warehouse->details['stock_posting_location_id'] ?? null;
+        if ($pointId) {
+            $candidate = $em->find(Location::class, (int) $pointId);
+            if ($candidate?->warehouse?->id === $warehouse->id) {
+                $location = $candidate;
             }
-            if ($stockPoints) {
-                $location = $em->find(Location::class, (int) $stockPoints[0]);
-            } elseif (isset($warehouse->details['stock_posting_location_id'])) {
-                $configured = $em->find(Location::class, $warehouse->details['stock_posting_location_id']);
-                if ($configured?->warehouse?->id === $warehouse->id) {
-                    $location = $configured;
-                }
+        } else {
+            $points = $em->getRepository(Location::class)->findBy(['warehouse' => $warehouse, 'parent' => null], ['id' => 'ASC'], 2);
+            if (1 === count($points)) {
+                $location = $points[0];
             }
         }
         if ($location) {
@@ -86,20 +61,18 @@ final readonly class PurchaseOrderWarehouse
                 throw new ConflictHttpException('The inventory posting point for this location is inactive.');
             }
 
-            if (!$legacyOrder) {
-                $warehouse->details['stock_posting_location_id'] = $location->id;
-            }
+            $warehouse->details['stock_posting_location_id'] = $location->id;
 
             return $location;
         }
         $location = new Location();
         $location->warehouse = $warehouse;
-        $location->name = $legacyOrder ? 'Receiving' : $warehouse->name;
-        $location->code = 'WH-'.$warehouse->id.'-RECEIVING-'.bin2hex(random_bytes(4));
-        $location->details = ['warehouse_receiving' => true];
+        $location->name = $warehouse->name;
+        $location->code = 'WH-'.$warehouse->id.'-STOCK-'.bin2hex(random_bytes(4));
+        $location->details = ['managed_stock_posting' => true];
         $em->persist($location);
         $em->flush();
-        $warehouse->details[$legacyOrder ? 'receiving_location_id' : 'stock_posting_location_id'] = $location->id;
+        $warehouse->details['stock_posting_location_id'] = $location->id;
 
         return $location;
     }

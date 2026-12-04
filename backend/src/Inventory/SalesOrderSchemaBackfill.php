@@ -160,9 +160,11 @@ final readonly class SalesOrderSchemaBackfill
         $hasCustomerLink = $schema->hasColumn('customer_id');
         $hasCustomerReference = $schema->hasColumn('customer_reference');
         $hasReturnedColumn = $this->db->createSchemaManager()->introspectTableByUnquotedName('inv_sales_order_line')->hasColumn('returned_quantity');
-        $hasCarrierRelation = $this->db->createSchemaManager()->introspectTableByUnquotedName('inv_item_fulfillment')->hasColumn('carrier_id');
+        $fulfillmentTable = $this->db->createSchemaManager()->introspectTableByUnquotedName('inv_item_fulfillment');
+        $hasCarrierRelation = $fulfillmentTable->hasColumn('carrier_id');
+        $hasFulfillmentWarehouse = $fulfillmentTable->hasColumn('warehouse_id');
         foreach ($this->orders() as $row) {
-            $this->db->transactional(function () use ($row, $legacyColumns, $hasCustomerReference, $hasCarrierRelation, $hasReturnedColumn, $hasCustomerLink) {
+            $this->db->transactional(function () use ($row, $legacyColumns, $hasCustomerReference, $hasCarrierRelation, $hasReturnedColumn, $hasCustomerLink, $hasFulfillmentWarehouse) {
                 ['details' => $d,'items' => $items,'location' => $location,'customer' => $customer,'products' => $products,'fulfillments' => $fulfillments,'payments' => $payments,'status' => $status,'stockMode' => $mode,'total' => $total] = $this->source($row);
                 $id = (int) $row['id'];
                 $now = (new \DateTimeImmutable())->format('Y-m-d H:i:s');
@@ -212,6 +214,9 @@ final readonly class SalesOrderSchemaBackfill
                     if ($hasCarrierRelation) {
                         unset($fulfillment['carrier'], $fulfillment['shipping_method'], $fulfillment['reference'], $fulfillment['memo']);
                         $fulfillment['carrier_id'] = CarrierDirectory::resolveName($this->db, $s['carrier'] ?? '');
+                    }
+                    if ($hasFulfillmentWarehouse) {
+                        $fulfillment['warehouse_id'] = $location['warehouse_id'] ?? null;
                     }
                     $this->db->insert('inv_item_fulfillment', $fulfillment);
                     $fid = (int) $this->db->lastInsertId();

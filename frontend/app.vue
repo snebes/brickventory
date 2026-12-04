@@ -5,7 +5,6 @@ import { label } from '~/utils/inventory'
 const navIcons: Record<string, string> = {
     dashboard: 'M3 10l9-7 9 7v10H3z M9 20v-6h6v6',
     products: 'M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10 M8 5l9 4',
-    categories: 'M3 6h7l2 2h9v11H3z',
     orders: 'M5 4h14v16l-3-2-4 2-4-2-3 2z M8 8h8 M8 12h8',
     shipments: 'M2 5h12v12H2z M14 10h4l4 4v3h-8 M6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M18 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
     'sales-channels': 'M3 9l2-5h14l2 5 M3 9v11h18V9 M3 9h18 M9 20v-6h6v6',
@@ -29,22 +28,6 @@ const currentTitle = computed(() => {
     if (resource === 'inventory-import') return 'Inventory tools'
     return inventoryResources[resource]?.title || label(resource.replaceAll('-', ' '))
 })
-const warehouse = useCookie<string>('inventory-warehouse', { sameSite: 'lax' })
-const warehouseRows = ref<any[]>([])
-const api = useInventoryApi()
-async function loadWarehouses() {
-    if (['/login', '/reset-password', '/account'].includes(route.path)) return
-    try {
-        warehouseRows.value = (await api.list('locations', { per_page: 100 })).data
-        if (!warehouse.value)
-            warehouse.value = String(warehouseRows.value.find((w) => w.details?.is_default && w.is_active !== false)?.id || 'all')
-    } catch {
-        /* Individual inventory views retain their request errors. */
-    }
-}
-onMounted(loadWarehouses)
-watch(() => route.path, loadWarehouses)
-
 const menuOpen = ref(false)
 const menuToggle = ref<HTMLButtonElement>()
 const menuClose = ref<HTMLButtonElement>()
@@ -160,13 +143,6 @@ async function logout() {
                 </div>
                 <div class="topbar-tools">
                     <NuxtLink to="/account">My account</NuxtLink>
-                    <label class="workspace-indicator">
-                        <span>Location</span>
-                        <select v-model="warehouse" aria-label="Active location">
-                            <option value="all">All locations</option>
-                            <option v-for="w in warehouseRows" :key="w.id" :value="String(w.id)">{{ w.name }}</option>
-                        </select>
-                    </label>
                     <button
                         type="button"
                         class="sign-out icon-button"

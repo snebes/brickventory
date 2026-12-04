@@ -41,10 +41,6 @@ class Product
     #[ORM\JoinColumn(onDelete: 'RESTRICT')]
     public ?Product $parent = null;
 
-    #[ORM\ManyToOne(targetEntity: Category::class)]
-    #[ORM\JoinColumn(onDelete: 'RESTRICT')]
-    public ?Category $category = null;
-
     #[ORM\Column(length: 255, unique: true, nullable: true)]
     public ?string $barcode = null;
 

@@ -8,7 +8,6 @@ declare(strict_types=1);
 namespace App\Inventory;
 
 use App\Entity\Inventory\Balance;
-use App\Entity\Inventory\Category;
 use App\Entity\Inventory\Document;
 use App\Entity\Inventory\ItemReceipt;
 use App\Entity\Inventory\Location;
@@ -28,7 +27,7 @@ use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 final class InventoryService
 {
-    private const RESOURCES = ['categories' => Category::class, 'warehouses' => Warehouse::class, 'stock-locations' => Warehouse::class, 'products' => Product::class, 'sales-channels' => SalesChannel::class, 'carriers' => Carrier::class, 'suppliers' => Supplier::class, 'locations' => Location::class, 'orders' => Document::class, 'purchase-orders' => Document::class, 'stock-transfers' => Document::class, 'stock-audits' => Document::class, 'stock-adjustments' => Movement::class, 'stock-movements' => Movement::class, 'stock-balances' => Balance::class];
+    private const RESOURCES = ['warehouses' => Warehouse::class, 'stock-locations' => Warehouse::class, 'products' => Product::class, 'sales-channels' => SalesChannel::class, 'carriers' => Carrier::class, 'suppliers' => Supplier::class, 'locations' => Location::class, 'orders' => Document::class, 'purchase-orders' => Document::class, 'stock-transfers' => Document::class, 'stock-audits' => Document::class, 'stock-adjustments' => Movement::class, 'stock-movements' => Movement::class, 'stock-balances' => Balance::class];
 
     public function __construct(private EntityManagerInterface $em, private DocumentTotals $totals, private ManagerRegistry $registry, private InventoryStockLedger $ledger, private PurchaseOrderWarehouse $purchaseOrderWarehouse, private \App\Doctrine\PurchaseOrderStorage $purchaseOrderStorage, private \App\Doctrine\SalesOrderStorage $salesOrderStorage, private SalesOrderWorkflow $salesOrderWorkflow, private ItemFulfillments $itemFulfillments, private \Symfony\Bundle\SecurityBundle\Security $security)
     {
@@ -77,14 +76,11 @@ final class InventoryService
                         $this->invalid('Invalid CSV is_active value.');
                     }
                 }
-                foreach (['min_stock', 'category_id'] as $field) {
-                    if (!isset($row[$field])) {
-                        continue;
+                if (isset($row['min_stock'])) {
+                    if (!preg_match('/^\d{1,9}$/D', $row['min_stock'])) {
+                        $this->invalid('Invalid CSV min_stock.');
                     }
-                    if (!preg_match('/^\\d{1,9}$/D', $row[$field])) {
-                        $this->invalid('Invalid CSV '.$field.'.');
-                    }
-                    $row[$field] = (int) $row[$field];
+                    $row['min_stock'] = (int) $row['min_stock'];
                 }
                 if (isset($row['barcode']) && '' === $row['barcode']) {
                     unset($row['barcode']);
@@ -110,6 +106,13 @@ final class InventoryService
             $criteria['product'] = $this->getProduct($productId);
         }
         $qb = $this->em->getRepository($class)->createQueryBuilder('r');
+        if ('stock-adjustments' === $resource) {
+            $qb->andWhere('NOT EXISTS (SELECT reversal.id FROM '.Movement::class.' reversal
+                WHERE reversal.product = r.product AND reversal.type = :reversalType
+                AND reversal.reference = CONCAT(:adjustmentPrefix, r.id))')
+                ->setParameter('reversalType', Movement::ADJUSTMENT_REVERSAL)
+                ->setParameter('adjustmentPrefix', Movement::ADJUSTMENT_REFERENCE_PREFIX);
+        }
         if ('purchase-orders' === $resource) {
             $qb->join(\App\Entity\Inventory\PurchaseOrder::class, 'poHeader', 'WITH', 'poHeader.document = r');
         }
@@ -133,11 +136,6 @@ final class InventoryService
                 $this->invalid('Invalid is_active filter.');
             }
             $qb->andWhere('r.isActive = :active')->setParameter('active', $active);
-        }
-        foreach (['category_id' => 'category'] as $input => $field) {
-            if (Product::class === $class && isset($filters[$input])) {
-                $qb->andWhere('IDENTITY(r.'.$field.') = :'.$field.'Filter')->setParameter($field.'Filter', (int) $filters[$input]);
-            }
         }
         if (Product::class === $class) {
             if (!$scopedLowStock && isset($filters['low_stock']) && filter_var($filters['low_stock'], FILTER_VALIDATE_BOOLEAN)) {
@@ -190,33 +188,41 @@ final class InventoryService
         }
         if (!empty($filters['search'])) {
             $fields = match ($class) {
-                Product::class => ['name', 'sku', 'description', 'barcode'], Supplier::class => !empty($filters['vendor_name_only']) ? ['name'] : ['name', 'email', 'code'], Location::class => ['name', 'code'], Category::class, Warehouse::class, SalesChannel::class, Carrier::class => ['name'], Document::class => 'orders' === $resource ? ['number', 'soHeader.channelOrderNumber', 'soHeader.customerName'] : ['number', 'vendorNumber'], default => [],
+                Product::class => ['name', 'sku', 'description', 'barcode'], Supplier::class => !empty($filters['vendor_name_only']) ? ['name'] : ['name', 'email', 'code'], Location::class => ['name', 'code'], Warehouse::class, SalesChannel::class, Carrier::class => ['name'], Document::class => 'orders' === $resource ? ['number', 'soHeader.channelOrderNumber', 'soHeader.customerName'] : ['number', 'vendorNumber'], default => [],
             };
             if ($fields) {
                 $qb->andWhere($qb->expr()->orX(...array_map(fn ($field) => 'LOWER('.(str_contains($field, '.') ? $field : ('purchase-orders' === $resource && 'vendorNumber' === $field ? 'poHeader.vendorNumber' : 'r.'.$field)).') LIKE :search', $fields)))->setParameter('search', '%'.strtolower($filters['search']).'%');
             }
         }
+        $orderDateField = match ($resource) {
+            'orders' => 'soHeader.orderDate',
+            'purchase-orders' => 'poHeader.orderDate',
+            default => null,
+        };
         foreach (['date_from' => '>=', 'date_to' => '<='] as $field => $operator) {
             if (empty($filters[$field])) {
                 continue;
             }
             $this->validateDetails(['order_date' => $filters[$field]]);
             $date = new \DateTimeImmutable($filters[$field].('date_to' === $field ? ' 23:59:59' : ' 00:00:00'));
-            $dateField = 'orders' === $resource ? 'soHeader.orderDate' : 'r.createdAt';
-            $qb->andWhere($dateField.' '.$operator.' :'.$field)->setParameter($field, 'orders' === $resource ? $date->format('Y-m-d') : $date);
+            $dateField = $orderDateField ?? 'r.createdAt';
+            $qb->andWhere($dateField.' '.$operator.' :'.$field)->setParameter($field, null !== $orderDateField ? $date->format('Y-m-d') : $date);
         }
         $sorts = ['id' => 'id', 'created_at' => 'createdAt'];
-        if (in_array($class, [Product::class, Supplier::class, Location::class, Category::class, Warehouse::class, SalesChannel::class, Carrier::class], true)) {
+        if (in_array($class, [Product::class, Supplier::class, Location::class, Warehouse::class, SalesChannel::class, Carrier::class], true)) {
             $sorts['name'] = 'name';
         }
         if (Product::class === $class) {
             $sorts += ['sku' => 'sku', 'stock' => 'stock'];
         }
-        $salesSorts = ['number' => 'r.number', 'status' => 'r.status', 'customer_name' => 'soHeader.customerName', 'sales_channel' => 'soChannel.name', 'channel_order_number' => 'soHeader.channelOrderNumber', 'total' => 'soHeader.total', 'order_date' => 'soHeader.orderDate'];
+        $salesSorts = ['number' => 'r.number', 'status' => 'r.status', 'customer_name' => 'soHeader.customerName', 'sales_channel' => 'soChannel.name', 'channel_order_number' => 'soHeader.channelOrderNumber', 'total' => 'soHeader.total'];
         if ('orders' === $resource) {
             $sorts += array_combine(array_keys($salesSorts), array_keys($salesSorts));
         }
-        $sort = $sorts[$filters['sort_by'] ?? ('orders' === $resource ? 'order_date' : 'id')] ?? throw new UnprocessableEntityHttpException('Unsupported sort field.');
+        if (null !== $orderDateField) {
+            $sorts['order_date'] = 'order_date';
+        }
+        $sort = $sorts[$filters['sort_by'] ?? (null !== $orderDateField ? 'order_date' : 'id')] ?? throw new UnprocessableEntityHttpException('Unsupported sort field.');
         $direction = strtoupper($filters['sort_dir'] ?? 'DESC');
         if (!in_array($direction, ['ASC', 'DESC'], true)) {
             $this->invalid('Invalid sort direction.');
@@ -230,7 +236,12 @@ final class InventoryService
             }
             $qb->addSelect($stockQuery.') AS HIDDEN inventoryStock')->orderBy('inventoryStock', $direction);
         } else {
-            $qb->orderBy('orders' === $resource && isset($salesSorts[$sort]) ? $salesSorts[$sort] : 'r.'.$sort, $direction);
+            $sortField = match (true) {
+                'order_date' === $sort => $orderDateField,
+                'orders' === $resource && isset($salesSorts[$sort]) => $salesSorts[$sort],
+                default => 'r.'.$sort,
+            };
+            $qb->orderBy($sortField, $direction);
         }
         if ('id' !== $sort) {
             $qb->addOrderBy('r.id', $direction);
@@ -321,6 +332,9 @@ final class InventoryService
     {
         $criteria = $this->criteria($resource) + ['id' => $id];
         $record = $this->em->getRepository(self::RESOURCES[$resource])->findOneBy($criteria) ?? throw new NotFoundHttpException('Record not found.');
+        if ('stock-adjustments' === $resource && $this->hasAdjustmentReversal($record)) {
+            throw new NotFoundHttpException('Record not found.');
+        }
 
         return $record;
     }
@@ -414,7 +428,7 @@ final class InventoryService
             if (Document::class === $class || 'stock-adjustments' === $resource) {
                 $allowed = match ($resource) {
                     'orders' => ['sales_channel_id', 'channel_order_number', 'customer_name', 'location_id', 'items', 'status', 'tax', 'shipping', 'discount_value', 'currency', 'order_date', 'customer_email', 'customer_address', 'source', 'external_id', 'metadata', 'approval_required', 'stock_location_id'],
-                    'purchase-orders' => ['supplier_id', 'vendor_number', 'items', 'notes', 'status', 'tax', 'shipping', 'currency', 'order_date', 'expected_date', 'payment_terms', 'location_id', 'warehouse_id', 'receiving_bin_id', 'use_default_receiving_bin', 'stock_location_id'],
+                    'purchase-orders' => ['supplier_id', 'vendor_number', 'items', 'notes', 'status', 'tax', 'shipping', 'currency', 'order_date', 'expected_date', 'payment_terms', 'location_id', 'warehouse_id', 'stock_location_id'],
                     'stock-audits' => ['location_id', 'items', 'notes'],
                     'stock-transfers' => ['from_location_id', 'to_location_id', 'items', 'notes', 'status', 'approval_required', 'shipping_method', 'estimated_arrival'],
                     default => ['product_id', 'location_id', 'quantity', 'type', 'reason'],
@@ -477,7 +491,6 @@ final class InventoryService
                     }
                 } elseif ('purchase-orders' === $resource) {
                     $this->purchaseDestination($record, $data, []);
-                    unset($record->details['use_default_receiving_bin']);
                     $record->supplier = $this->get('suppliers', $this->positive($data, 'supplier_id'));
                     $this->setVendorNumber($record, $data['vendor_number'] ?? null);
                 } elseif ('stock-audits' === $resource) {
@@ -552,7 +565,7 @@ final class InventoryService
                         }
                     }
                 } elseif ('purchase-orders' === $record->kind) {
-                    $this->fields($data, [...$common, 'items', 'supplier_id', 'expected_date', 'payment_terms', 'location_id', 'edit_token', 'vendor_number', 'warehouse_id', 'receiving_bin_id', 'use_default_receiving_bin', 'stock_location_id']);
+                    $this->fields($data, [...$common, 'items', 'supplier_id', 'expected_date', 'payment_terms', 'location_id', 'edit_token', 'vendor_number', 'warehouse_id', 'stock_location_id']);
                     $before = $record->details;
                     $this->loadLineProducts($record->items);
                     if (isset($data['items'])) {
@@ -580,7 +593,7 @@ final class InventoryService
                     $record->details['approval_status'] = 'pending';
                 }
                 $details = $data;
-                unset($details['items'], $details['status'], $details['edit_token'], $details['vendor_number'], $details['use_default_receiving_bin'], $details['sales_channel_id'], $details['channel_order_number']);
+                unset($details['items'], $details['status'], $details['edit_token'], $details['vendor_number'], $details['sales_channel_id'], $details['channel_order_number']);
                 $record->details = array_replace($record->details, $details);
                 $this->normalizeMoneyDetails($record->details);
                 $this->validateDetails($record->details);
@@ -598,11 +611,45 @@ final class InventoryService
         });
     }
 
+    public function canDeleteStockCount(Document $record): bool
+    {
+        return in_array($record->status, ['draft', 'cancelled', 'completed'], true);
+    }
+
+    private function hasAdjustmentReversal(Movement $adjustment, bool $lock = false): bool
+    {
+        $query = $this->em->createQuery('SELECT m.id FROM '.Movement::class.' m WHERE m.product = :product AND m.type = :type AND m.reference = :reference')
+            ->setParameter('product', $adjustment->product)
+            ->setParameter('type', Movement::ADJUSTMENT_REVERSAL)
+            ->setParameter('reference', Movement::ADJUSTMENT_REFERENCE_PREFIX.$adjustment->id)
+            ->setMaxResults(1);
+        if ($lock) {
+            $query->setLockMode(LockMode::PESSIMISTIC_WRITE);
+        }
+
+        return [] !== $query->getScalarResult();
+    }
+
     public function delete(string $resource, int $id): void
     {
         $this->transaction(function () use ($resource, $id) {
             $record = $this->get($resource, $id);
             $this->em->refresh($record, LockMode::PESSIMISTIC_WRITE);
+            if ('stock-adjustments' === $resource) {
+                if ($this->hasAdjustmentReversal($record, lock: true)) {
+                    throw new NotFoundHttpException('Record not found.');
+                }
+                $this->ledger->move(
+                    $record->product,
+                    $record->location,
+                    -$record->quantity,
+                    Movement::ADJUSTMENT_REVERSAL,
+                    Movement::ADJUSTMENT_REFERENCE_PREFIX.$record->id,
+                    'Reversal of deleted stock adjustment #'.$record->id,
+                );
+
+                return;
+            }
             if ($record instanceof Movement || $record instanceof Balance) {
                 $this->invalid('Stock ledgers are immutable.');
             }
@@ -613,7 +660,11 @@ final class InventoryService
                 if ('orders' === $record->kind && 'cancelled' !== $record->status) {
                     $this->transitionOrder($record, 'cancelled');
                 }
-                if (!in_array($record->status, ['draft', 'cancelled', ...('purchase-orders' === $record->kind ? ['closed'] : [])], true)) {
+                if ('stock-audits' === $record->kind) {
+                    if (!$this->canDeleteStockCount($record)) {
+                        $this->invalid('This stock count cannot be deleted in its current status.');
+                    }
+                } elseif (!in_array($record->status, ['draft', 'cancelled', ...('purchase-orders' === $record->kind ? ['closed'] : [])], true)) {
                     $this->invalid('Cancel the document before deletion.');
                 }
             }
@@ -634,7 +685,7 @@ final class InventoryService
                     if ($record instanceof Warehouse && ($document->details['warehouse_id'] ?? null) === $record->id) {
                         $this->invalid('Warehouse is referenced by a purchase order.');
                     }
-                    if ($record instanceof Location && array_intersect([$record->id], array_intersect_key($document->details, array_flip(['location_id', 'from_location_id', 'to_location_id', 'receiving_bin_id'])))) {
+                    if ($record instanceof Location && array_intersect([$record->id], array_intersect_key($document->details, array_flip(['location_id', 'from_location_id', 'to_location_id'])))) {
                         $this->invalid('Location is referenced by a document.');
                     }
                 }
@@ -644,6 +695,15 @@ final class InventoryService
             }
             if ($record instanceof Document && 'orders' === $record->kind && $this->salesOrderStorage->active($this->em)) {
                 $this->salesOrderStorage->removeUnposted($record, $this->em);
+            }
+            if ($record instanceof Warehouse) {
+                foreach ($this->em->getRepository(Location::class)->findBy(['warehouse' => $record]) as $point) {
+                    if (!empty($point->details['managed_stock_posting'])) {
+                        $this->delete('locations', $point->id);
+                    }
+                }
+                $path = '$.warehouse_levels."'.$record->id.'"';
+                $this->em->getConnection()->executeStatement('UPDATE inv_product SET details = JSON_REMOVE(details, ?) WHERE JSON_EXTRACT(details, ?) IS NOT NULL', [$path, $path]);
             }
             $this->em->remove($record);
         });
@@ -757,9 +817,6 @@ final class InventoryService
                         $this->em->refresh($warehouse, LockMode::PESSIMISTIC_WRITE);
                         if (!$warehouse->isActive) {
                             $this->invalid('The purchase-order location is inactive.');
-                        }
-                        if ($bin = $this->purchaseOrderWarehouse->configuredBin($doc, $warehouse)) {
-                            $this->selectBin($bin->id);
                         }
                     }
                     PurchaseOrderLifecycle::change($doc, $action, $data);
@@ -911,7 +968,12 @@ final class InventoryService
         if ($requireWarehouse && !$warehouse) {
             throw new \Symfony\Component\HttpKernel\Exception\ConflictHttpException('Select a location on the purchase order before receiving.');
         }
-        $warehouseLocation = $warehouse ? $this->purchaseOrderWarehouse->receivingLocation($doc) : null;
+        $postingLocation = $warehouse ? $this->purchaseOrderWarehouse->postingLocation($warehouse) : null;
+        if (!$postingLocation && isset($doc->details['location_id'])) {
+            $postingLocation = $this->selectBin($doc->details['location_id']);
+        }
+        // The legacy receive action can supply a posting location for old unassigned POs.
+        $lineFields = $requireWarehouse ? ['id', 'quantity_to_receive'] : ['id', 'quantity_to_receive', 'receiving_location_id'];
         $receiptRecord = new ItemReceipt();
         $receiptRecord->purchaseOrder = $doc;
         $receiptRecord->requestId = $data['request_id'] ?? null;
@@ -943,7 +1005,7 @@ final class InventoryService
             if (!is_array($receipt)) {
                 $this->invalid('Invalid receipt.');
             }
-            $this->fields($receipt, ['id', 'quantity_to_receive', 'receiving_location_id']);
+            $this->fields($receipt, $lineFields);
             $id = $this->positive($receipt, 'id');
             $index = $indexes[$id] ?? false;
             if (isset($seen[$id]) || false === $index) {
@@ -958,16 +1020,17 @@ final class InventoryService
             if ($qty > $line['quantity'] - $line['received_quantity'] && true !== ($data['confirm_over_receipt'] ?? false)) {
                 $this->invalid('This receipt exceeds the outstanding quantity. Explicitly confirm the over-receipt before posting.');
             }
-            if ($warehouseLocation && isset($receipt['receiving_location_id']) && $receipt['receiving_location_id'] !== $warehouseLocation->id) {
-                $this->invalid('Receipt lines must use the purchase order’s receiving bin.');
+            if ($postingLocation && isset($receipt['receiving_location_id']) && $receipt['receiving_location_id'] !== $postingLocation->id) {
+                $this->invalid('All receipt lines must use the purchase order location.');
             }
-            $location = $warehouseLocation ?? $this->selectBin($this->positive($receipt, 'receiving_location_id'));
+            $postingLocation ??= $this->selectBin($this->positive($receipt, 'receiving_location_id'));
+            $location = $postingLocation;
             $receipt['receiving_location_id'] = $location->id;
             $product = $this->stockProduct($line);
             $movement = $this->ledger->move($product, $location, $qty, 'purchase', $doc->number, '');
             $movement->itemReceipt = $receiptRecord;
             $movement->setReceiptLineKey($id);
-            $snapshot = ['ordered_quantity' => $line['quantity'], 'previously_received_quantity' => $line['received_quantity'], 'over_received_quantity' => max(0, $qty - max(0, $line['quantity'] - $line['received_quantity'])), 'unit_cost' => $line['unit_price'], 'currency' => $doc->details['currency'] ?? null, 'product_id' => $product->id, 'sku' => $product->sku, 'name' => $product->name, 'location' => $location->name, 'movement_id' => $movement->id];
+            $snapshot = ['ordered_quantity' => $line['quantity'], 'previously_received_quantity' => $line['received_quantity'], 'over_received_quantity' => max(0, $qty - max(0, $line['quantity'] - $line['received_quantity'])), 'unit_cost' => $line['unit_price'], 'currency' => $doc->details['currency'] ?? null, 'product_id' => $product->id, 'sku' => $product->sku, 'name' => $product->name, 'location' => $warehouse?->name ?? $location->name, 'movement_id' => $movement->id];
             $snapshots[] = $receipt + $snapshot;
             $line['received_quantity'] += $qty;
             unset($line);
@@ -1204,7 +1267,7 @@ final class InventoryService
         if (!isset($data['stock_location_id']) || !in_array($resource, ['orders', 'purchase-orders'], true)) {
             return $data;
         }
-        if (array_intersect_key($data, array_flip(['warehouse_id', 'location_id', 'receiving_bin_id', 'use_default_receiving_bin']))) {
+        if (array_intersect_key($data, array_flip(['warehouse_id', 'location_id']))) {
             $this->invalid('Select just one order location.');
         }
         $id = $this->positive($data, 'stock_location_id');
@@ -1258,15 +1321,8 @@ final class InventoryService
 
     private function purchaseDestination(Document $po, array $input, array $before): void
     {
-        $keys = ['warehouse_id', 'location_id', 'receiving_bin_id'];
+        $keys = ['warehouse_id', 'location_id'];
         $after = array_replace(array_intersect_key($before, array_flip($keys)), array_intersect_key($input, array_flip($keys)));
-        if (true === ($input['use_default_receiving_bin'] ?? false)) {
-            if (isset($input['receiving_bin_id'])) {
-                $this->invalid('Choose either the default receiving bin or a specific bin.');
-            }
-            $after['receiving_bin_id'] = null;
-            unset($po->details['receiving_bin_id']);
-        }
         $changed = array_filter($keys, static fn ($key) => ($before[$key] ?? null) !== ($after[$key] ?? null));
         if (!$changed) {
             return;
@@ -1276,7 +1332,7 @@ final class InventoryService
             return;
         }
         if (!empty($po->details['receipts']) || array_sum(array_column($po->items, 'received_quantity')) > 0) {
-            $this->invalid('The purchase-order location and receiving bin cannot change after receiving starts.');
+            $this->invalid('The purchase-order location cannot change after receiving starts.');
         }
         $warehouse = null;
         if (isset($after['warehouse_id'])) {
@@ -1292,14 +1348,6 @@ final class InventoryService
         $warehouse ??= $legacyBin?->warehouse;
         if ($warehouse && $legacyBin && $legacyBin->warehouse?->id !== $warehouse->id) {
             $this->invalid('The legacy bin must belong to the purchase-order location.');
-        }
-        if (isset($after['receiving_bin_id'])) {
-            $bin = $this->selectBin($this->positive($after, 'receiving_bin_id'));
-            if (!$warehouse || $bin->warehouse?->id !== $warehouse->id) {
-                $this->invalid('The receiving bin must belong to the purchase-order location.');
-            }
-        } elseif (isset($warehouse?->details['receiving_location_id'])) {
-            $this->selectBin($warehouse->details['receiving_location_id']);
         }
         if ($po->id) {
             $po->details['location_history'][] = [
@@ -1321,12 +1369,6 @@ final class InventoryService
             UNION SELECT b.id FROM inv_location b JOIN bins parent ON parent.id = b.parent_id
         ) SELECT id FROM bins', [$record->id]);
         $bins = array_fill_keys($ids, true);
-        foreach ($this->em->getRepository(Warehouse::class)->findAll() as $warehouse) {
-            if (isset($bins[$warehouse->details['receiving_location_id'] ?? 0])) {
-                $this->invalid('This bin is a location’s default receiving bin.');
-            }
-        }
-
         $orders = $this->em->createQuery('SELECT d FROM '.Document::class.' d WHERE d.status IN (:statuses) AND d.kind IN (:kinds)')
             ->setParameter('statuses', ['pending', 'processing', 'pending_fulfillment', 'partially_fulfilled', 'pending_receipt', 'partially_received'])
             ->setParameter('kinds', ['orders', 'purchase-orders'])
@@ -1334,7 +1376,7 @@ final class InventoryService
             ->toIterable();
         foreach ($orders as $order) {
             $details = $order->details;
-            if (isset($bins[$details['location_id'] ?? 0]) || isset($bins[$details['receiving_bin_id'] ?? 0])
+            if (isset($bins[$details['location_id'] ?? 0])
                 || ($warehouseId && 'purchase-orders' === $order->kind && $this->purchaseOrderWarehouse->warehouse($order)?->id === $warehouseId)) {
                 $this->invalid('An open order uses this location or bin. Change or close the order first.');
             }
@@ -1357,7 +1399,7 @@ final class InventoryService
 
             return;
         }
-        $allowed = $record instanceof SalesChannel ? ['name', 'is_active'] : ($record instanceof Product ? ['name', 'sku', 'description', 'price', 'cost', 'is_active', 'category_id', 'barcode', 'min_stock', 'unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock'] : ($record instanceof Location ? ['name', 'code', 'warehouse_id', 'parent_id', 'aisle', 'shelf', 'bin', 'is_active'] : (($record instanceof Category || $record instanceof Warehouse) ? ($record instanceof Category ? ['name', 'parent_id', 'description', 'notes', 'metadata'] : ['name', 'metadata', 'is_active']) : ['name', 'email', 'phone', 'company_name', 'contact_name', 'billing_address', 'shipping_address', 'address', 'city', 'country', 'tax_id', 'payment_terms', 'currency', 'notes', 'is_active', 'code', 'state', 'zip_code', 'website', 'rating', 'metadata', 'billing_city', 'billing_state', 'billing_zip_code', 'billing_country', 'shipping_city', 'shipping_state', 'shipping_zip_code', 'shipping_country', 'credit_limit'])));
+        $allowed = $record instanceof SalesChannel ? ['name', 'is_active'] : ($record instanceof Product ? ['name', 'sku', 'description', 'price', 'cost', 'is_active', 'barcode', 'min_stock', 'unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock'] : ($record instanceof Location ? ['name', 'code', 'warehouse_id', 'parent_id', 'aisle', 'shelf', 'bin', 'is_active'] : ($record instanceof Warehouse ? ['name', 'metadata', 'is_active'] : ['name', 'email', 'phone', 'company_name', 'contact_name', 'billing_address', 'shipping_address', 'address', 'city', 'country', 'tax_id', 'payment_terms', 'currency', 'notes', 'is_active', 'code', 'state', 'zip_code', 'website', 'rating', 'metadata', 'billing_city', 'billing_state', 'billing_zip_code', 'billing_country', 'shipping_city', 'shipping_state', 'shipping_zip_code', 'shipping_country', 'credit_limit'])));
         if (array_diff(array_keys($data), $allowed)) {
             $this->invalid('Unsupported fields: '.implode(', ', array_diff(array_keys($data), $allowed)));
         }
@@ -1380,10 +1422,8 @@ final class InventoryService
                 $record->code = trim($value) ?: null;
             } elseif ('credit_limit' === $field) {
                 $record->details[$field] = $this->money($value);
-            } elseif (in_array($field, ['category_id', 'warehouse_id', 'parent_id'], true)) {
-                $resource = match ($field) {
-                    'category_id' => 'categories', 'warehouse_id' => 'warehouses', default => $record instanceof Category ? 'categories' : 'locations',
-                };
+            } elseif (in_array($field, ['warehouse_id', 'parent_id'], true)) {
+                $resource = 'warehouse_id' === $field ? 'warehouses' : 'locations';
                 $target = $this->get($resource, $this->positive($data, $field));
                 if ('parent_id' === $field) {
                     for ($ancestor = $target; $ancestor; $ancestor = $ancestor->parent) {
@@ -1549,7 +1589,7 @@ final class InventoryService
             $key = strtolower(preg_replace('/[A-Z]/', '_$0', $key));
             if ($value instanceof \DateTimeInterface) {
                 $value = $value->format(DATE_ATOM);
-            } elseif (null === $value && in_array($key, ['parent', 'category', 'warehouse', 'supplier', 'product', 'location', 'item_receipt'], true)) {
+            } elseif (null === $value && in_array($key, ['parent', 'warehouse', 'supplier', 'product', 'location', 'item_receipt'], true)) {
                 $key .= '_id';
             } elseif (is_object($value)) {
                 $key .= '_id';
@@ -1558,7 +1598,7 @@ final class InventoryService
             $result[$key] = $value;
         }
         if ($record instanceof Warehouse) {
-            foreach (['address', 'city', 'state', 'zip_code', 'country', 'phone', 'email', 'notes'] as $field) {
+            foreach (['stock_posting_location_id', 'address', 'city', 'state', 'zip_code', 'country', 'phone', 'email', 'notes'] as $field) {
                 unset($result['details'][$field]);
             }
         }
@@ -1578,13 +1618,19 @@ final class InventoryService
             $result['stock'] = (int) $this->em->createQuery('SELECT SUM(b.quantity) FROM App\\Entity\\Inventory\\Balance b JOIN b.product p WHERE p = :product')->setParameter('product', $record)->getSingleScalarResult();
         }
         if ($record instanceof Document && 'purchase-orders' === $record->kind) {
+            $result['order_date'] = $record->details['order_date'] ?? $record->createdAt->format('Y-m-d');
             $warehouse = $this->purchaseOrderWarehouse->warehouse($record);
             $result['warehouse_id'] = $warehouse?->id;
             $result['warehouse'] = $warehouse?->name;
             $result['stock_location_id'] = $warehouse?->id;
-            $result['receiving_bin_id'] = $record->details['receiving_bin_id'] ?? null;
             $result['edit_token'] = PurchaseOrderEditing::token($record);
             unset($result['details']['approval_required'], $result['details']['approval_status'], $result['details']['approval_reason'], $result['details']['vendor_number']);
+            foreach ($result['details']['receipts'] ?? [] as $index => $receipt) {
+                $result['details']['receipts'][$index]['items'] = array_map(
+                    static fn (array $line) => array_diff_key($line, ['receiving_location_id' => true, 'location' => true]),
+                    $receipt['items'] ?? [],
+                );
+            }
             $this->loadLineProducts($record->items);
             $result['items'] = array_map(function ($line) {
                 $product = $this->getProduct($line['product_variant_id'] ?? $line['product_id']);
@@ -1599,6 +1645,21 @@ final class InventoryService
             $result['stock_location'] = $site?->name;
             $result['edit_token'] = SalesOrderWorkflow::token($record);
             $result['fulfillment_quantity'] = array_sum(array_column($record->items, 'shipped_quantity'));
+            $commitments = [];
+            $location = $pointId ? $this->em->find(Location::class, $pointId) : null;
+            foreach ($result['items'] as &$line) {
+                $productId = $line['product_variant_id'] ?? $line['product_id'];
+                $commitments[$productId] ??= $location
+                    ? array_column(array_filter(
+                        $this->ledger->commitments($this->getProduct($productId), $location),
+                        static fn (array $row) => $row['order_number'] === $record->number,
+                    ), null, 'line_key')
+                    : [];
+                $allocation = $commitments[$productId][$line['id']] ?? [];
+                $line['committed_quantity'] = $allocation['quantity'] ?? 0;
+                $line['backordered_quantity'] = ($allocation['demand'] ?? 0) - $line['committed_quantity'];
+            }
+            unset($line);
             $result['order_date'] = $record->details['order_date'] ?? $record->createdAt->format('Y-m-d');
             $result['customer_name'] = $record->details['customer_name'] ?? '';
             $result['customer_email'] = $record->details['customer_email'] ?? '';

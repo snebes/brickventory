@@ -42,9 +42,8 @@ final readonly class ItemReceipts
             throw new ConflictHttpException('This purchase order is not open for receiving.');
         }
         $warehouse = $this->purchaseOrderWarehouse->warehouse($po) ?? throw new ConflictHttpException('Select a location on the purchase order before receiving.');
-        $bin = $this->purchaseOrderWarehouse->configuredBin($po, $warehouse);
-        if (!$warehouse->isActive || ($bin && !$bin->isSelectable())) {
-            throw new ConflictHttpException('The receiving location or bin is inactive.');
+        if (!$warehouse->isActive) {
+            throw new ConflictHttpException('The receiving location is inactive.');
         }
         $items = [];
         $ids = array_unique(array_map(static fn ($line) => $line['product_variant_id'] ?? $line['product_id'], $po->items));
@@ -63,7 +62,7 @@ final readonly class ItemReceipts
             $items[] = ['id' => $line['id'], 'product_id' => $product->id, 'sku' => $product->sku, 'name' => $product->name, 'ordered_quantity' => $line['quantity'], 'received_quantity' => $line['received_quantity'], 'remaining_quantity' => $remaining, 'quantity_to_receive' => $remaining];
         }
 
-        return ['purchase_order_id' => $po->id, 'purchase_order_number' => $po->number, 'vendor_number' => $po->vendorNumber, 'supplier' => $po->supplier?->name, 'edit_token' => PurchaseOrderEditing::token($po), 'received_date' => date('Y-m-d'), 'warehouse_id' => $warehouse->id, 'warehouse' => $warehouse->name, 'receiving_bin_id' => $bin?->id, 'receiving_bin' => $bin?->name ?? 'Receiving', 'items' => $items];
+        return ['purchase_order_id' => $po->id, 'purchase_order_number' => $po->number, 'vendor_number' => $po->vendorNumber, 'supplier' => $po->supplier?->name, 'edit_token' => PurchaseOrderEditing::token($po), 'received_date' => date('Y-m-d'), 'warehouse_id' => $warehouse->id, 'warehouse' => $warehouse->name, 'items' => $items];
     }
 
     public function listing(ItemReceiptQuery $query, ?int $poId = null): array
@@ -100,12 +99,20 @@ final readonly class ItemReceipts
     {
         $poLines = array_column($receipt->purchaseOrder->items, null, 'id');
         $items = array_map(static function ($line) use ($poLines) {
+            unset($line['receiving_location_id'], $line['location']);
             $poLine = $poLines[$line['id']] ?? [];
 
             return $line + ['po_quantity' => $poLine['quantity'] ?? 0, 'other_received_quantity' => max(0, ($poLine['received_quantity'] ?? 0) - $line['quantity_to_receive'])];
         }, ProductIdentity::flatten($receipt->items));
-        $history = array_map(static fn ($entry) => array_intersect_key($entry, array_flip(['created_at', 'before', 'after', 'movement_ids', 'over_receipt_confirmed'])), $receipt->details['edit_history'] ?? []);
+        $history = array_map(static function (array $entry): array {
+            $entry = array_intersect_key($entry, array_flip(['created_at', 'before', 'after', 'movement_ids', 'over_receipt_confirmed']));
+            foreach (['before', 'after'] as $stage) {
+                $entry[$stage] = array_map(static fn (array $line) => array_diff_key($line, ['receiving_location_id' => true, 'location' => true]), $entry[$stage] ?? []);
+            }
 
-        return ['id' => $receipt->id, 'number' => $receipt->number, 'edit_token' => ItemReceiptEditing::token($receipt), 'can_edit' => (bool) $receipt->items, 'revision' => $receipt->details['revision'] ?? 0, 'updated_at' => $receipt->details['updated_at'] ?? null, 'history' => $history, 'status' => !empty($receipt->details['voided']) ? 'voided' : 'posted', 'warehouse_id' => $receipt->details['warehouse_id'] ?? null, 'warehouse' => $receipt->details['warehouse_name'] ?? null, 'purchase_order_id' => $receipt->purchaseOrder->id, 'purchase_order_number' => $receipt->details['purchase_order_number'] ?? $receipt->purchaseOrder->number, 'vendor_number' => $receipt->details['vendor_number'] ?? null, 'supplier' => $receipt->details['supplier_name'] ?? null, 'received_date' => $receipt->receivedDate->format('Y-m-d'), 'created_at' => $receipt->createdAt->format(DATE_ATOM), 'reference' => $receipt->reference, 'notes' => $receipt->notes, 'currency' => $receipt->details['currency'] ?? null, 'total_quantity' => array_sum(array_column($receipt->items, 'quantity_to_receive')), 'items' => $items, 'legacy' => $receipt->details['legacy'] ?? false, 'over_receipt_confirmed' => $receipt->details['over_receipt_confirmed'] ?? false];
+            return $entry;
+        }, $receipt->details['edit_history'] ?? []);
+
+        return ['id' => $receipt->id, 'number' => $receipt->number, 'edit_token' => ItemReceiptEditing::token($receipt), 'can_edit' => (bool) $receipt->items, 'revision' => $receipt->details['revision'] ?? 0, 'updated_at' => $receipt->details['updated_at'] ?? null, 'history' => $history, 'status' => !empty($receipt->details['voided']) ? 'voided' : 'posted', 'warehouse_id' => $receipt->details['warehouse_id'] ?? null, 'warehouse' => $receipt->warehouse?->name ?? $receipt->details['warehouse_name'] ?? null, 'purchase_order_id' => $receipt->purchaseOrder->id, 'purchase_order_number' => $receipt->details['purchase_order_number'] ?? $receipt->purchaseOrder->number, 'vendor_number' => $receipt->details['vendor_number'] ?? null, 'supplier' => $receipt->details['supplier_name'] ?? null, 'received_date' => $receipt->receivedDate->format('Y-m-d'), 'created_at' => $receipt->createdAt->format(DATE_ATOM), 'reference' => $receipt->reference, 'notes' => $receipt->notes, 'currency' => $receipt->details['currency'] ?? null, 'total_quantity' => array_sum(array_column($receipt->items, 'quantity_to_receive')), 'items' => $items, 'legacy' => $receipt->details['legacy'] ?? false, 'over_receipt_confirmed' => $receipt->details['over_receipt_confirmed'] ?? false];
     }
 }
