@@ -105,6 +105,20 @@ describe('Symfony inventory form contracts', () => {
             'whole-number',
         )
     })
+    it('omits line taxes and discounts when saving sales orders', () => {
+        const lines = [{
+            id: 7,
+            product_id: 1,
+            quantity: 5,
+            unit_price: '0.75',
+            tax: '2.00',
+            discount_type: 'fixed',
+            discount_value: '1.00',
+        }]
+        expect(linePayload('orders', lines, true)).toEqual([
+            { id: 7, product_id: 1, quantity: 5, unit_price: '0.75' },
+        ])
+    })
     it('uses purchase unit_cost and omits sale discount fields from receipts', () => {
         expect(
             linePayload('purchase-orders', [

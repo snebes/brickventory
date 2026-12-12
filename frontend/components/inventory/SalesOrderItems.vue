@@ -170,7 +170,6 @@ onMounted(async () => {
                         <th>Fulfilled</th>
                         <th>Rate</th>
                         <th>Amount</th>
-                        <th>Details</th>
                         <th></th>
                     </tr>
                 </thead>
@@ -224,33 +223,6 @@ onMounted(async () => {
                             />
                         </td>
                         <td>{{ amount(line) }}</td>
-                        <td>
-                            <details>
-                                <summary>Tax and discount</summary>
-                                <fieldset :disabled="disabled || locked(line)">
-                                    <label
-                                        >Line tax<InventoryMoneyInput
-                                            :model-value="line.tax || '0'"
-                                            @update:model-value="change(index, { tax: $event })" /></label
-                                    ><label
-                                        >Discount type<select
-                                            :value="line.discount_type || 'fixed'"
-                                            @change="
-                                                change(index, {
-                                                    discount_type: ($event.target as HTMLSelectElement).value,
-                                                })
-                                            "
-                                        >
-                                            <option value="fixed">Fixed</option>
-                                            <option value="percent">Percent</option>
-                                        </select></label
-                                    ><label
-                                        >Discount<InventoryMoneyInput
-                                            :model-value="line.discount_value || '0'"
-                                            @update:model-value="change(index, { discount_value: $event })" /></label>
-                                </fieldset>
-                            </details>
-                        </td>
                         <td>
                             <button
                                 type="button"

@@ -59,6 +59,33 @@ final class InventoryApiTest extends WebTestCase
         return json_decode($this->client->getResponse()->getContent(), true)['data'];
     }
 
+    public function testGeneratedSchemaEnforcesInventoryOwnership(): void
+    {
+        $connection = self::getContainer()->get('doctrine')->getConnection();
+        $keys = [];
+        foreach (['inv_item_receipt_line', 'inv_item_fulfillment_line', 'inv_movement'] as $table) {
+            $constraints = [];
+            foreach ($connection->fetchAllAssociative("PRAGMA foreign_key_list($table)") as $column) {
+                $constraints[$column['id']][$column['seq']] = $column;
+            }
+            foreach ($constraints as $key) {
+                if (2 === count($key)) {
+                    self::assertSame('RESTRICT', $key[0]['on_delete']);
+                    $keys[] = sprintf('%s(%s) -> %s(%s)', $table, implode(',', array_column($key, 'from')), $key[0]['table'], implode(',', array_column($key, 'to')));
+                }
+            }
+        }
+
+        self::assertEqualsCanonicalizing([
+            'inv_item_receipt_line(receipt_id,purchase_order_id) -> inv_item_receipt(id,purchase_order_id)',
+            'inv_item_receipt_line(purchase_order_line_id,purchase_order_id) -> inv_purchase_order_line(id,purchase_order_id)',
+            'inv_item_fulfillment_line(fulfillment_id,sales_order_id) -> inv_item_fulfillment(id,sales_order_id)',
+            'inv_item_fulfillment_line(sales_order_line_id,sales_order_id) -> inv_sales_order_line(id,sales_order_id)',
+            'inv_movement(item_receipt_line_id,item_receipt_id) -> inv_item_receipt_line(id,receipt_id)',
+            'inv_movement(item_fulfillment_line_id,sales_order_line_id) -> inv_item_fulfillment_line(id,sales_order_line_id)',
+        ], $keys);
+    }
+
     public function testVariationsAreRemovedAndLegacyProductsRemainUsable(): void
     {
         [$p, $a] = $this->fixtures();

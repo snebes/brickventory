@@ -197,9 +197,6 @@ export function linePayload(resource: string, lines: any[], preserveIds = false)
         if (['orders', 'purchase-orders'].includes(resource)) {
             result[resource === 'orders' ? 'unit_price' : 'unit_cost'] = normalizeDecimal(line.unit_price)
         }
-        if (resource === 'orders')
-            for (const key of ['tax', 'discount_type', 'discount_value'])
-                if (line[key] !== '' && line[key] != null) result[key] = String(line[key])
         if (resource === 'purchase-orders' && line.supplier_sku) result.supplier_sku = line.supplier_sku
         if (resource === 'purchase-orders' && preserveIds && line.id != null) {
             // An explicit empty value clears editable metadata instead of retaining the old value.
