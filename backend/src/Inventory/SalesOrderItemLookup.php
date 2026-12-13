@@ -22,10 +22,10 @@ final readonly class SalesOrderItemLookup
         $matches = [];
         foreach (array_chunk($codes, 500) as $batch) {
             $wanted = array_fill_keys($batch, true);
-            $query = $this->em->getConnection()->createQueryBuilder()->select('p.id', 'p.sku', 'p.name', 'p.price', 'p.is_active')->from('inv_product', 'p')->where('p.is_active=1')->andWhere('(LOWER(TRIM(p.sku)) IN (:codes) OR LOWER(TRIM(p.name)) IN (:codes))')->setParameter('codes', $batch, ArrayParameterType::STRING);
+            $query = $this->em->getConnection()->createQueryBuilder()->select('p.id', 'p.element_ids', 'p.sku', 'p.name', 'p.price', 'p.is_active')->from('inv_product', 'p')->where('p.is_active=1')->andWhere('(LOWER(TRIM(p.sku)) IN (:codes) OR LOWER(TRIM(p.name)) IN (:codes) OR '.ElementIdLookup::predicate($this->em->getConnection(), $batch).')')->setParameter('codes', $batch, ArrayParameterType::STRING);
             foreach ($query->executeQuery()->iterateAssociative() as $row) {
                 $item = ['id' => (int) $row['id'], 'sku' => $row['sku'], 'name' => $row['name'], 'supplier_sku' => '', 'is_active' => true, 'default_rate' => $this->money->money($row['price']), 'rate_source' => 'item'];
-                foreach (array_unique([mb_strtolower(trim($row['sku'])), mb_strtolower(trim($row['name']))]) as $code) {
+                foreach (array_unique([mb_strtolower(trim($row['sku'])), mb_strtolower(trim($row['name'])), ...json_decode($row['element_ids'] ?? '[]', true, flags: JSON_THROW_ON_ERROR)]) as $code) {
                     if (isset($wanted[$code])) {
                         $matches[$code] ??= ['count' => 0, 'item' => $item, 'selected' => []];
                         ++$matches[$code]['count'];
@@ -48,8 +48,8 @@ final readonly class SalesOrderItemLookup
         } else {
             $qb->where('p.is_active=1');
         }
-        if (trim($query->search)) {
-            $qb->andWhere("(LOWER(p.sku) LIKE :q ESCAPE '!' OR LOWER(p.name) LIKE :q ESCAPE '!')")->setParameter('q', '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($query->search))).'%');
+        if ('' !== trim($query->search)) {
+            $qb->andWhere("(LOWER(p.sku) LIKE :q ESCAPE '!' OR LOWER(p.name) LIKE :q ESCAPE '!'".(ctype_digit(trim($query->search)) ? " OR p.element_ids LIKE :q" : "").")")->setParameter('q', '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($query->search))).'%');
         }
         $total = (int) (clone $qb)->select('COUNT(p.id)')->fetchOne();
         $limit = $query->ids ? 500 : $query->per_page;

@@ -196,7 +196,7 @@ onBeforeUnmount(() => {
             :required="required"
             :disabled="disabled"
             autocomplete="off"
-            placeholder="Search SKU, name or vendor SKU…"
+            :placeholder="lookupPath === 'orders/items' ? 'Search SKU, element ID or name…' : 'Search SKU, element ID, name or vendor SKU…'"
             @input="changed"
             @focus="focus"
             @keydown="key"

@@ -21,6 +21,9 @@ class Product
     #[ORM\Column(type: 'string', length: 100, unique: true)]
     public string $sku = '';
 
+    #[ORM\Column(type: 'json', nullable: true)]
+    public ?array $elementIds = null;
+
     #[ORM\Column(type: 'string')]
     public string $name = '';
 

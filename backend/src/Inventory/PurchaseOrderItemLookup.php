@@ -36,7 +36,7 @@ final readonly class PurchaseOrderItemLookup
             $qb->where('p.is_active = :active')->setParameter('active', true);
         }
         if ('' !== trim($query->search)) {
-            $qb->andWhere("(LOWER(p.sku) LIKE :search ESCAPE '!' OR LOWER(p.name) LIKE :search ESCAPE '!' OR LOWER(link.supplier_sku) LIKE :search ESCAPE '!')")
+            $qb->andWhere("(LOWER(p.sku) LIKE :search ESCAPE '!' OR LOWER(p.name) LIKE :search ESCAPE '!' OR LOWER(link.supplier_sku) LIKE :search ESCAPE '!'".(ctype_digit(trim($query->search)) ? " OR p.element_ids LIKE :search" : "").")")
                 ->setParameter('search', '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower(trim($query->search))).'%');
         }
         $total = (int) (clone $qb)->select('COUNT(p.id)')->fetchOne();
@@ -63,13 +63,13 @@ final readonly class PurchaseOrderItemLookup
         $matches = [];
         foreach (array_chunk($codes, 500) as $batch) {
             $wanted = array_fill_keys($batch, true);
-            $query = $this->em->getConnection()->createQueryBuilder()->select('p.id', 'p.sku', 'p.name', 'p.cost', 'p.is_active', 'link.supplier_sku', 'link.cost_price', 'link.currency')->from('inv_product', 'p')
+            $query = $this->em->getConnection()->createQueryBuilder()->select('p.id', 'p.element_ids', 'p.sku', 'p.name', 'p.cost', 'p.is_active', 'link.supplier_sku', 'link.cost_price', 'link.currency')->from('inv_product', 'p')
                 ->leftJoin('p', 'inv_product_supplier', 'link', 'link.product_id = p.id AND link.supplier_id = :supplier')
-                ->where('p.is_active = :active')->andWhere('(LOWER(TRIM(p.sku)) IN (:codes) OR LOWER(TRIM(link.supplier_sku)) IN (:codes))')
+                ->where('p.is_active = :active')->andWhere('(LOWER(TRIM(p.sku)) IN (:codes) OR LOWER(TRIM(link.supplier_sku)) IN (:codes) OR '.ElementIdLookup::predicate($this->em->getConnection(), $batch).')')
                 ->setParameter('supplier', $supplierId ?? 0)->setParameter('active', true)->setParameter('codes', $batch, ArrayParameterType::STRING);
             foreach ($query->executeQuery()->iterateAssociative() as $row) {
                 $item = $this->item($row, $currency);
-                foreach (array_unique([mb_strtolower(trim($item['sku'])), mb_strtolower(trim($item['supplier_sku']))]) as $code) {
+                foreach (array_unique([mb_strtolower(trim($item['sku'])), mb_strtolower(trim($item['supplier_sku'])), ...json_decode($row['element_ids'] ?? '[]', true, flags: JSON_THROW_ON_ERROR)]) as $code) {
                     if (!isset($wanted[$code])) {
                         continue;
                     }

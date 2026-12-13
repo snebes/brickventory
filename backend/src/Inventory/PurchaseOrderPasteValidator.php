@@ -24,7 +24,7 @@ final readonly class PurchaseOrderPasteValidator
             $match = $matches[mb_strtolower(trim($row['item']))] ?? null;
             $item = null;
             if (!$match) {
-                $errors['item'] = $salesOrder ? 'No active item matches this SKU or exact name.' : 'No active item matches this SKU or the selected vendor\'s SKU.';
+                $errors['item'] = $salesOrder ? 'No active item matches this SKU, LEGO element ID, or exact name.' : 'No active item matches this SKU, LEGO element ID, or the selected vendor\'s SKU.';
             } elseif (isset($row['product_id'])) {
                 $item = $match['selected'][$row['product_id']] ?? null;
                 if (!$item) {

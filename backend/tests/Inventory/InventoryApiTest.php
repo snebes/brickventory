@@ -175,6 +175,32 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(2, $this->call('GET', "products/$id")['data']['stock']);
     }
 
+    public function testImportedElementIdsWorkWithoutTheBrickLinkCatalog(): void
+    {
+        [$id] = $this->fixtures();
+        $db = self::getContainer()->get('doctrine')->getConnection();
+        $db->executeStatement('CREATE TABLE bricklink_color_codes (item_id TEXT, element_ids TEXT)');
+        $db->insert('bricklink_color_codes', ['item_id' => 'PART-1', 'element_ids' => '["4109767","4109770"]']);
+        $db->insert('bricklink_color_codes', ['item_id' => 'PART-1', 'element_ids' => '[4109770,"4221514"]']);
+        $app = new \Symfony\Bundle\FrameworkBundle\Console\Application(self::$kernel);
+        $tester = new \Symfony\Component\Console\Tester\CommandTester($app->find('app:inventory:import-element-ids'));
+        $tester->execute([]);
+        $tester->assertCommandIsSuccessful();
+        $tester->execute([]);
+        self::assertStringContainsString('updated 0', $tester->getDisplay());
+        $db->executeStatement('DROP TABLE bricklink_color_codes');
+        self::assertSame(['4109767', '4109770', '4221514'], json_decode($db->fetchOne('SELECT element_ids FROM inv_product WHERE id = ?', [$id]), true));
+
+        foreach (['purchase-orders/items', 'orders/items'] as $path) {
+            self::assertSame([$id], array_column($this->call('GET', $path.'?search=41097')['data'], 'id'));
+            $rows = array_map(static fn ($item) => ['item' => $item, 'quantity' => '1', 'rate' => '1'], ['4109770', '4221514', '41097']);
+            $result = $this->call('POST', $path.'/validate', ['rows' => $rows])['data'];
+            self::assertSame($id, $result[0]['item']['id']);
+            self::assertSame('PART-1', $result[1]['item']['sku']);
+            self::assertArrayHasKey('item', $result[2]['errors']);
+        }
+    }
+
     public function testPurchaseOrderItemLookupSearchesVendorCatalogAndDefaultsRates(): void
     {
         [$p] = $this->fixtures();

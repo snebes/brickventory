@@ -158,8 +158,8 @@ onBeforeUnmount(() => {
                             >.
                             {{
                                 salesOrder
-                                    ? 'Item can be the product SKU or exact name.'
-                                    : 'Item can be the product SKU or the selected vendor’s SKU.'
+                                    ? 'Item can be the product SKU, LEGO element ID, or exact name.'
+                                    : 'Item can be the product SKU, LEGO element ID, or the selected vendor’s SKU.'
                             }}
                             An Item, Quantity, {{ rateLabel }} header is optional.
                         </p>
@@ -184,8 +184,7 @@ onBeforeUnmount(() => {
                             again before appending. Each row becomes a separate {{ orderLabel }} line.
                         </p>
                         <p v-if="!salesOrder && !supplierId" class="muted">
-                            No vendor is selected. Use product SKUs; matching vendor SKUs requires a vendor on the
-                            purchase order.
+                            No vendor is selected. Use product SKUs or LEGO element IDs. Select a vendor to match vendor SKUs.
                         </p>
                         <div class="table-viewport">
                             <table class="po-paste-table">
