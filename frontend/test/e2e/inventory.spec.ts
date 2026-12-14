@@ -890,7 +890,7 @@ test('dashboard metrics, backorders, reorder drafts and browser preferences', as
     await page.screenshot({ path: '/tmp/brickventory-dashboard-mobile.png', fullPage: true, animations: 'disabled' })
 })
 
-test('dashboard backorders paginate and download all items as CSV', async ({ page, request }) => {
+test('dashboard links to sortable paginated backorders with CSV download', async ({ page, request }) => {
     for (let index = 1; index <= 23; index++) {
         await request.post(`${backend}/api/v1/products`, {
             headers: { Authorization: 'Bearer frontend-test-token' },
@@ -908,6 +908,14 @@ test('dashboard backorders paginate and download all items as CSV', async ({ pag
     await expect(section.locator('tbody tr')).toHaveCount(20)
     await expect(section.getByRole('status')).toContainText('Showing 1–20 of 23 items')
     await expect(section.getByRole('status')).toContainText('276 units needed')
+    await expect(section.locator('tbody tr').first()).toContainText('Backordered item 23')
+    await expect(section.getByRole('columnheader', { name: 'On order' })).toBeVisible()
+    await expect(section.getByRole('button', { name: 'Next backorders' })).toHaveCount(0)
+    await section.getByRole('link', { name: 'View all backorders' }).click()
+    await expect(page).toHaveURL(/\/backorders$/)
+    await expect(section.locator('th[aria-sort="descending"]')).toContainText('Quantity needed')
+    await section.getByRole('button', { name: 'Quantity needed' }).click()
+    await expect(section.locator('tbody tr').first()).toContainText('Backordered item 1')
     await section.getByRole('button', { name: 'Next backorders', exact: true }).click()
     await expect(section.locator('tbody tr')).toHaveCount(3)
     await expect(section.getByRole('link', { name: 'Backordered item 23', exact: true })).toBeVisible()
@@ -923,6 +931,9 @@ test('dashboard backorders paginate and download all items as CSV', async ({ pag
     expect(csv).toContain('BACK-23')
     await section.getByRole('button', { name: 'Previous backorders', exact: true }).click()
     await expect(section.getByRole('link', { name: 'Backordered item 1', exact: true })).toBeVisible()
+    await section.getByRole('button', { name: 'On order' }).click()
+    await expect(section.locator('th[aria-sort="descending"]')).toContainText('On order')
+    await page.getByRole('link', { name: 'Back to dashboard' }).click()
     await page.getByRole('button', { name: 'Customize', exact: true }).click()
     await page.getByRole('dialog').getByLabel('Backordered Inventory', { exact: true }).uncheck()
     await page.getByRole('button', { name: 'Save dashboard', exact: true }).click()

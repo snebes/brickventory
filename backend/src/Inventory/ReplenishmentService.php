@@ -115,7 +115,7 @@ final class ReplenishmentService
                 $row['fingerprint'] = hash('sha256', json_encode([$row['id'], $row['supplier_id'], $row['suggested_quantity'], $row['unit_cost'], $row['currency'], $row['supplier_sku'], $row['can_create_draft']], JSON_THROW_ON_ERROR));
             }
             unset($row);
-            yield ['products' => $products, 'stock' => $stock, 'reserved' => $reserved, 'positions' => array_column($result, null, 'id')];
+            yield ['products' => $products, 'stock' => $stock, 'reserved' => $reserved, 'incoming' => $incoming, 'positions' => array_column($result, null, 'id')];
             $after = (int) end($ids);
         } while (500 === count($products));
     }

@@ -1617,10 +1617,7 @@ textarea::placeholder {
 
 .dashboard-backorders {
     margin-block: 1.5rem;
-}
-.dashboard-backorders > .muted,
-.dashboard-backorders > .error {
-    padding-inline: 1.25rem;
+    padding: 1.25rem;
 }
 .dashboard-backorders .pagination {
     flex-wrap: wrap;

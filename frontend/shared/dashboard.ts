@@ -38,8 +38,10 @@ export interface BackorderedInventoryItem {
     sku: string
     name: string
     available_quantity: number
+    on_order_quantity: number
     quantity_needed: number
 }
+export type BackorderSort = 'available_quantity' | 'on_order_quantity' | 'quantity_needed'
 export interface BackorderedInventoryPage {
     data: BackorderedInventoryItem[]
     meta: { total: number; current_page: number; per_page: number; total_quantity_needed: number }

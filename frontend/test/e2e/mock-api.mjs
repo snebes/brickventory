@@ -765,7 +765,10 @@ createServer(async (req, res) => {
     const backorders = records.products
         .filter((p) => Number(p.stock || 0) < 0)
         .sort((a, b) => a.id - b.id)
-        .map((p) => ({ id: p.id, sku: p.sku, name: p.name, available_quantity: p.stock, quantity_needed: -p.stock }))
+        .map((p) => ({ id: p.id, sku: p.sku, name: p.name, available_quantity: p.stock, on_order_quantity: 0, quantity_needed: -p.stock }))
+    const column = url.searchParams.get('sort') || 'quantity_needed'
+    const orderDirection = url.searchParams.get('direction') === 'asc' ? 1 : -1
+    backorders.sort((a, b) => orderDirection * (a[column] - b[column]) || a.id - b.id)
     const backorderPage = (page = 1, perPage = 20) => ({
         data: backorders.slice((page - 1) * perPage, page * perPage),
         meta: {

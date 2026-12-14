@@ -1173,6 +1173,7 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame($w, $bucket['warehouse_id']);
         $backorder = $this->call('GET', 'dashboard')['data']['backorderedInventory'];
         self::assertSame(2, $backorder['data'][0]['quantity_needed']);
+        self::assertSame(10, $backorder['data'][0]['on_order_quantity']);
         $shipment = $this->fulfillOrder($order['id']);
         self::assertSame(-2, $this->call('GET', "products/$p")['data']['stock']);
         $bucket = $this->call('GET', "products/$p/inventory")['data'][0];
@@ -2526,6 +2527,11 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame([$inactive], array_column($page['data'], 'id'));
         self::assertSame(3, $page['meta']['total']);
         self::assertSame(7, $page['meta']['total_quantity_needed']);
+        $ascending = $this->call('GET', 'dashboard/backorders?direction=asc&per_page=1');
+        self::assertSame(1, $ascending['data'][0]['quantity_needed']);
+        $available = $this->call('GET', 'dashboard/backorders?sort=available_quantity&per_page=1');
+        self::assertSame(-1, $available['data'][0]['available_quantity']);
+        $this->call('GET', 'dashboard/backorders?sort=name', [], 422);
         $this->call('GET', 'dashboard/backorders?page=0', [], 422);
         $this->call('GET', 'dashboard/backorders?per_page=101', [], 422);
         $this->client->request('GET', '/api/v1/dashboard/backorders/export');

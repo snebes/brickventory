@@ -200,7 +200,7 @@ useHead({ title: 'Dashboard · Brickventory' })
                     </details>
                 </section>
             </div>
-            <BackorderedInventory v-if="visible('low_stock_alerts')" :initial="data.backorderedInventory" />
+            <BackorderedInventory v-if="visible('low_stock_alerts')" :result="data.backorderedInventory" />
             <section
                 v-if="visible('revenue_chart')"
                 class="dashboard-finances"

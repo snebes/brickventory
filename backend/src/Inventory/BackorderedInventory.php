@@ -12,26 +12,11 @@ final readonly class BackorderedInventory
     {
     }
 
-    public static function item(array $product, int $stock, int $reserved): ?array
+    public static function item(array $product, int $stock, int $reserved, int $incoming): ?array
     {
         $available = $stock - $reserved;
 
-        return $available < 0 ? ['id' => (int) $product['id'], 'sku' => $product['sku'], 'name' => $product['name'], 'available_quantity' => $available, 'quantity_needed' => -$available] : null;
-    }
-
-    public static function emptyPage(int $page = 1, int $perPage = self::PAGE_SIZE): array
-    {
-        return ['data' => [], 'meta' => ['total' => 0, 'current_page' => $page, 'per_page' => $perPage, 'total_quantity_needed' => 0]];
-    }
-
-    public static function append(array &$result, array $item): void
-    {
-        $index = $result['meta']['total']++;
-        $result['meta']['total_quantity_needed'] += $item['quantity_needed'];
-        $offset = ($result['meta']['current_page'] - 1) * $result['meta']['per_page'];
-        if ($index >= $offset && count($result['data']) < $result['meta']['per_page']) {
-            $result['data'][] = $item;
-        }
+        return $available < 0 ? ['id' => (int) $product['id'], 'sku' => $product['sku'], 'name' => $product['name'], 'available_quantity' => $available, 'on_order_quantity' => $incoming, 'quantity_needed' => -$available] : null;
     }
 
     /** Ordered by product ID; retain no full-catalog result array. */
@@ -40,7 +25,7 @@ final readonly class BackorderedInventory
         foreach ($this->replenishment->catalogBatches() as $batch) {
             foreach ($batch['products'] as $product) {
                 $id = (int) $product['id'];
-                $item = self::item($product, $batch['stock'][$id] ?? 0, $batch['reserved'][$id] ?? 0);
+                $item = self::item($product, $batch['stock'][$id] ?? 0, $batch['reserved'][$id] ?? 0, $batch['incoming'][$id] ?? 0);
                 if ($item) {
                     yield $item;
                 }
@@ -48,13 +33,13 @@ final readonly class BackorderedInventory
         }
     }
 
-    public function page(int $page, int $perPage): array
+    public function page(int $page, int $perPage, string $sort, string $direction): array
     {
-        $result = self::emptyPage($page, $perPage);
+        $result = new BackorderPage($page, $perPage, $sort, $direction);
         foreach ($this->rows() as $item) {
-            self::append($result, $item);
+            $result->add($item);
         }
 
-        return $result;
+        return $result->toArray();
     }
 }

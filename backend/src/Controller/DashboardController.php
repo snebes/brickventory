@@ -29,7 +29,7 @@ final class DashboardController extends AbstractController
     #[Route('/api/v1/dashboard/backorders', methods: ['GET'], priority: 20, format: 'json')]
     public function backorders(#[MapQueryString(validationFailedStatusCode: 422, mapWhenEmpty: true)] BackorderQuery $query, BackorderedInventory $inventory): JsonResponse
     {
-        $response = $this->json($inventory->page($query->page, $query->per_page));
+        $response = $this->json($inventory->page($query->page, $query->per_page, $query->sort, $query->direction));
         $response->headers->set('Cache-Control', 'no-store');
 
         return $response;
