@@ -314,7 +314,7 @@ final class InventoryService
 
     public function previewPurchaseOrder(array $data): array
     {
-        $this->fields($data, ['items', 'tax', 'shipping']);
+        $this->fields($data, ['items', 'tax', 'shipping', 'discount_value', 'discount_type']);
         $lines = $this->lines($data['items'] ?? [], 'purchase-orders');
 
         return $this->totals->calculate($lines, $data) + ['line_amounts' => array_map(static fn ($l) => DecimalAmount::value(\Brick\Math\BigDecimal::of($l['unit_price'])->multipliedBy($l['quantity'])), $lines)];
@@ -565,7 +565,7 @@ final class InventoryService
                         }
                     }
                 } elseif ('purchase-orders' === $record->kind) {
-                    $this->fields($data, [...$common, 'items', 'supplier_id', 'expected_date', 'payment_terms', 'location_id', 'edit_token', 'vendor_number', 'warehouse_id', 'stock_location_id']);
+                    $this->fields($data, [...$common, 'discount_value', 'items', 'supplier_id', 'expected_date', 'payment_terms', 'location_id', 'edit_token', 'vendor_number', 'warehouse_id', 'stock_location_id']);
                     $before = $record->details;
                     $this->loadLineProducts($record->items);
                     if (isset($data['items'])) {

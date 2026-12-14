@@ -189,6 +189,7 @@ export const inventoryResources: Record<string, Resource> = {
             field('supplier_id', 'Vendor', 'select', { required: true, resource: 'suppliers' }),
             field('vendor_number', 'Vendor #', 'text', { required: true, maxLength: 255 }),
             ...pricing.filter((f) => ['order_date', 'tax', 'shipping'].includes(f.key)),
+            field('discount_value', 'Discount', 'money'),
             field('stock_location_id', 'Location', 'combobox', { resource: 'locations', required: true, selectable: true }),
             field('expected_date', 'Expected receipt date', 'date'),
         ],

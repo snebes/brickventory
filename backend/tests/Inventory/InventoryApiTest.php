@@ -717,6 +717,24 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_movement'));
     }
 
+    public function testPurchaseOrderDiscountPreviewAndEditAfterReceipt(): void
+    {
+        [$product, $location] = $this->fixtures();
+        $vendor = $this->call('POST', 'vendors', ['name' => 'Vendor'], 201)['data']['id'];
+        $items = [['product_id' => $product, 'quantity' => 3, 'unit_cost' => '1.25']];
+        $po = $this->call('POST', 'purchase-orders', ['supplier_id' => $vendor, 'location_id' => $location, 'items' => $items], 201)['data'];
+        $path = 'purchase-orders/'.$po['id'];
+        $this->call('POST', $path.'/receive', ['items' => [['id' => 1, 'quantity_to_receive' => 1, 'receiving_location_id' => $location]]]);
+        $token = $this->call('GET', $path)['data']['edit_token'];
+        $preview = $this->call('POST', 'purchase-orders/preview', ['items' => $items, 'discount_value' => '0.50'])['data'];
+        self::assertSame('3.25', $preview['total']);
+        $this->call('PATCH', $path, ['edit_token' => $token, 'discount_value' => '4.00'], 422);
+        $this->call('PATCH', $path, ['edit_token' => $token, 'discount_value' => '0.50']);
+        $saved = $this->call('GET', $path)['data'];
+        self::assertSame('0.50', $saved['details']['discount_value']);
+        self::assertSame($preview['total'], $saved['total']);
+    }
+
     public function testPurchaseOrdersIgnoreLegacyApprovalsAndExposeItemIdentity(): void
     {
         [$p, $a] = $this->fixtures();

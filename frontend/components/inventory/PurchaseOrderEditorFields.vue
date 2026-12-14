@@ -10,6 +10,7 @@ const props = defineProps<{
     disabled?: boolean
     hasReceipts?: boolean
     currency?: string
+    discountType?: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>]; amounts: [string[]] }>()
 const api = useInventoryApi(),
@@ -18,7 +19,7 @@ const api = useInventoryApi(),
 let timer: ReturnType<typeof setTimeout> | undefined,
     generation = 0
 watch(
-    () => [props.lines, props.modelValue.tax, props.modelValue.shipping],
+    () => [props.lines, props.modelValue.tax, props.modelValue.shipping, props.modelValue.discount_value, props.discountType],
     () => {
         clearTimeout(timer)
         const current = ++generation
@@ -35,6 +36,8 @@ watch(
                         items: linePayload('purchase-orders', props.lines),
                         tax: props.modelValue.tax || '0',
                         shipping: props.modelValue.shipping || '0',
+                        discount_value: props.modelValue.discount_value || '0',
+                        discount_type: props.discountType || 'fixed',
                     },
                 })
                 if (current === generation) {
@@ -78,7 +81,7 @@ const primary = computed(() =>
             <h2>Summary</h2>
             <InventoryFields
                 :locked="hasReceipts ? ['tax', 'shipping'] : []"
-                :fields="fields.filter((f) => ['tax', 'shipping'].includes(f.key))"
+                :fields="fields.filter((f) => ['tax', 'shipping', 'discount_value'].includes(f.key))"
                 :model-value="modelValue"
                 :disabled="disabled"
                 @update:model-value="emit('update:modelValue', $event)"

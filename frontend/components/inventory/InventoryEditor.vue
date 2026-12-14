@@ -21,16 +21,14 @@ const hasReceipts = computed(
     () => (record.value?.items || []).some((l) => l.received_quantity > 0) || !!record.value?.details?.receipts?.length,
 )
 const fields = computed(() =>
-    config.fields.filter(
-        (field) =>
-            !props.id ||
-            (props.resource === 'orders'
-                ? !['approval_required'].includes(field.key)
-                : props.resource === 'purchase-orders'
-                  ? field.key !== 'approval_required'
-                  : props.resource === 'stock-transfers'
-                    ? field.key === 'notes'
-                    : true),
+    config.fields.filter((field) => {
+        if (!props.id) return props.resource !== 'purchase-orders' || field.key !== 'discount_value'
+        if (['orders', 'purchase-orders'].includes(props.resource)) return field.key !== 'approval_required'
+        return props.resource !== 'stock-transfers' || field.key === 'notes'
+    }).map((field) =>
+        props.resource === 'purchase-orders' && field.key === 'discount_value' && record.value?.details?.discount_type === 'percent'
+            ? { ...field, label: 'Discount (%)' }
+            : field,
     ).map((field) =>
         (field.key === 'stock_location_id' && (hasReceipts.value || !!record.value?.details?.shipments?.length) && !record.value?.stock_location_id) ||
         // Orders created before sales channels existed stay editable without one.
@@ -108,6 +106,7 @@ async function save() {
         if (poLookupBusy.value) throw new Error('Wait for the vendor item details to finish loading before saving.')
         const body = formPayload(fields.value, values.value)
         if (props.resource === 'purchase-orders') {
+            if (props.id) body.discount_value ??= '0.00'
             if (!body.supplier_id) throw new Error('Select or create a vendor before saving the purchase order.')
             if (!props.id && purchaseOrderCurrency) body.currency = purchaseOrderCurrency
         }
@@ -173,6 +172,7 @@ async function save() {
                 :fields="fields"
                 :lines="lines"
                 :has-receipts="hasReceipts"
+                :discount-type="record?.details?.discount_type"
                 :currency="purchaseOrderCurrency"
                 @amounts="poAmounts = $event"
                 :disabled="busy"

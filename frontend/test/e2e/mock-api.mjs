@@ -422,7 +422,7 @@ createServer(async (req, res) => {
                 subtotal: subtotal.toFixed(2),
                 tax: body.tax || '0.00',
                 shipping: body.shipping || '0.00',
-                total: (subtotal + Number(body.tax || 0) + Number(body.shipping || 0)).toFixed(2),
+                total: (subtotal - Number(body.discount_value || 0) + Number(body.tax || 0) + Number(body.shipping || 0)).toFixed(2),
             },
         })
     }
