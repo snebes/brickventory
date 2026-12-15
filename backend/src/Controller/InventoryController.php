@@ -11,6 +11,7 @@ use App\Dto\Inventory\Payload;
 use App\Dto\Inventory\PurchaseOrderItemQuery;
 use App\Dto\Inventory\PurchaseOrderPastePayload;
 use App\Inventory\InventoryService;
+use App\Inventory\PickABrickCatalog;
 use App\Inventory\ProductRelatedRecords;
 use App\Inventory\PurchaseOrderItemLookup;
 use App\Inventory\PurchaseOrderPasteValidator;
@@ -111,7 +112,7 @@ final class InventoryController extends AbstractController
     }
 
     #[Route('/{resource}/{id}', methods: ['GET'], requirements: ['id' => '\d+'])]
-    public function show(string $resource, int $id): JsonResponse
+    public function show(string $resource, int $id, PickABrickCatalog $catalog): JsonResponse
     {
         $record = $this->inventory->get($resource, $id);
         $data = $this->inventory->view($record);
@@ -120,6 +121,7 @@ final class InventoryController extends AbstractController
         }
         if ('products' === $resource) {
             $data = $this->buckets->enrich([$data], includeWarehouses: true)[0];
+            $data['pick_a_brick_prices'] = $catalog->forProduct($data);
         }
 
         return $this->json(['data' => $data]);

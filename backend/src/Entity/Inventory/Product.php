@@ -24,6 +24,9 @@ class Product
     #[ORM\Column(type: 'json', nullable: true)]
     public ?array $elementIds = null;
 
+    #[ORM\Column(length: 100, nullable: true)]
+    public ?string $preferredVendorId = null;
+
     #[ORM\Column(type: 'string')]
     public string $name = '';
 

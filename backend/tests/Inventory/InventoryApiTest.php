@@ -175,11 +175,95 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(2, $this->call('GET', "products/$id")['data']['stock']);
     }
 
+    public function testPickABrickImagesOnlyFillMissingValuesAndRejectInvalidResponses(): void
+    {
+        [$id] = $this->fixtures();
+        $db = self::getContainer()->get('doctrine')->getConnection();
+        $db->update('inv_product', ['element_ids' => '["123","456","789"]'], ['id' => $id]);
+        foreach (['123', '456', '789'] as $element) {
+            $db->insert('inv_pick_a_brick_price', [
+                'element_id' => $element, 'usd_cents' => 10, 'availability' => 'AVAILABLE', 'fetched_at' => gmdate('Y-m-d H:i:s'),
+            ]);
+        }
+        $db->update('inv_pick_a_brick_price', ['image_url' => 'https://www.lego.com/cdn/missing.jpg'], ['element_id' => '456']);
+        $db->insert('inv_pick_a_brick_image', ['element_id' => '123', 'image_data_uri' => 'data:image/png;base64,existing']);
+        $db->insert('inv_pick_a_brick_image', ['element_id' => '456', 'image_data_uri' => '']);
+        $png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+        $http = new \Symfony\Component\HttpClient\MockHttpClient([
+            new \Symfony\Component\HttpClient\Response\MockResponse('', ['http_code' => 404]),
+            new \Symfony\Component\HttpClient\Response\MockResponse('<html>Unavailable</html>'),
+            new \Symfony\Component\HttpClient\Response\MockResponse(base64_decode($png)),
+            new \Symfony\Component\HttpClient\Response\MockResponse(base64_decode($png)),
+        ]);
+        $images = new \App\Inventory\PickABrickImages($db, $http);
+        self::assertSame([456 => true, 789 => false], iterator_to_array($images->downloadMissing()));
+        self::assertSame([789 => true], iterator_to_array($images->downloadMissing()));
+        self::assertSame([], iterator_to_array($images->downloadMissing()));
+        self::assertSame(4, $http->getRequestsCount());
+        $parts = $this->call('GET', "products/$id")['data']['pick_a_brick_prices'];
+        self::assertSame('data:image/png;base64,existing', $parts[0]['image_data_uri']);
+        self::assertSame('data:image/png;base64,'.$png, $parts[1]['image_data_uri']);
+    }
+
+    public function testPickABrickPricesAreMatchedByElementAndIncompleteRefreshKeepsLastCatalog(): void
+    {
+        [$id] = $this->fixtures();
+        $db = self::getContainer()->get('doctrine')->getConnection();
+        $db->update('inv_product', ['element_ids' => '["123","456"]', 'preferred_vendor_id' => '456'], ['id' => $id]);
+        $results = [
+            ['id' => '123', 'designId' => '7532', 'imageUrl' => null, 'price' => ['centAmount' => 9, 'currencyCode' => 'USD'], 'availability' => 'AVAILABLE'],
+            ['id' => '456', 'designId' => '3001', 'imageUrl' => 'https://www.lego.com/cdn/456.jpg', 'price' => ['centAmount' => 125, 'currencyCode' => 'USD'], 'availability' => 'OUT_OF_STOCK'],
+            ['id' => '789', 'designId' => '3002', 'imageUrl' => null, 'price' => ['centAmount' => 42, 'currencyCode' => 'USD'], 'availability' => 'AVAILABLE'],
+        ];
+        $metadata = [
+            'name' => 'BRICK 1X1', 'colorHex' => '#ccb98d',
+            'facets' => [
+                'color' => ['key' => '5', 'name' => 'Brick Yellow'],
+                'colorFamily' => ['name' => 'Yellow'],
+                'category' => ['name' => 'Bricks'],
+                'subcategory' => ['name' => 'Round'],
+            ],
+        ];
+        $results[0] += $metadata;
+        $results[1] += $metadata;
+        $results[1]['facets']['colorFamily']['name'] = 'Brown';
+        $response = static fn (int $total) => new \Symfony\Component\HttpClient\Response\JsonMockResponse([
+            'data' => ['searchElements' => ['total' => $total, 'results' => $results]],
+        ]);
+        $catalog = new \App\Inventory\PickABrickCatalog($db, new \Symfony\Component\HttpClient\MockHttpClient([$response(3), $response(4)]));
+        $db->insert('inv_pick_a_brick_image', ['element_id' => '123', 'image_data_uri' => 'data:image/png;base64,existing']);
+        self::assertSame(3, $catalog->refresh());
+        try {
+            $catalog->refresh();
+            self::fail('Incomplete catalog was accepted.');
+        } catch (\UnexpectedValueException) {
+            self::assertSame(3, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_pick_a_brick_price'));
+        }
+        $prices = $this->call('GET', "products/$id")['data']['pick_a_brick_prices'];
+        self::assertSame(['123', '456'], array_column($prices, 'element_id'));
+        self::assertSame('data:image/png;base64,existing', $prices[0]['image_data_uri']);
+        self::assertSame(1, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_pick_a_brick_color'));
+        self::assertSame(['5', '5'], array_column($prices, 'color_id'));
+        self::assertSame('BRICK 1X1', $prices[0]['part_name']);
+        self::assertSame('Brick Yellow', $prices[0]['color_name']);
+        self::assertSame('#ccb98d', $prices[0]['color_hex']);
+        self::assertSame(['Yellow', 'Brown'], array_column($prices, 'color_family'));
+        self::assertSame('Bricks', $prices[0]['category']);
+        self::assertSame('Round', $prices[0]['subcategory']);
+        self::assertSame(['7532', '3001'], array_column($prices, 'design_id'));
+        self::assertSame('https://www.lego.com/cdn/product-assets/element.img.lod5photo.192x192/123.jpg', $prices[0]['image_url']);
+        self::assertSame('https://www.lego.com/cdn/456.jpg', $prices[1]['image_url']);
+        self::assertSame([9, 125], array_column($prices, 'usd_cents'));
+        self::assertSame(['AVAILABLE', 'OUT_OF_STOCK'], array_column($prices, 'availability'));
+    }
+
     public function testImportedElementIdsWorkWithoutTheBrickLinkCatalog(): void
     {
         [$id] = $this->fixtures();
         $db = self::getContainer()->get('doctrine')->getConnection();
         $db->executeStatement('CREATE TABLE bricklink_color_codes (item_id TEXT, element_ids TEXT)');
+        $single = $this->call('POST', 'products', ['sku' => 'SINGLE', 'name' => 'Single'], 201)['data']['id'];
+        $db->insert('bricklink_color_codes', ['item_id' => 'SINGLE', 'element_ids' => '["6016172"]']);
         $db->insert('bricklink_color_codes', ['item_id' => 'PART-1', 'element_ids' => '["4109767","4109770"]']);
         $db->insert('bricklink_color_codes', ['item_id' => 'PART-1', 'element_ids' => '[4109770,"4221514"]']);
         $app = new \Symfony\Bundle\FrameworkBundle\Console\Application(self::$kernel);
@@ -188,6 +272,13 @@ final class InventoryApiTest extends WebTestCase
         $tester->assertCommandIsSuccessful();
         $tester->execute([]);
         self::assertStringContainsString('updated 0', $tester->getDisplay());
+        self::assertSame('6016172', $db->fetchOne('SELECT preferred_vendor_id FROM inv_product WHERE id = ?', [$single]));
+        self::assertNull($db->fetchOne('SELECT preferred_vendor_id FROM inv_product WHERE id = ?', [$id]));
+        $this->call('PATCH', "products/$single", ['preferred_vendor_id' => '00777']);
+        $db->update('bricklink_color_codes', ['element_ids' => '[12345]'], ['item_id' => 'SINGLE']);
+        $tester->execute([]);
+        self::assertSame('00777', $db->fetchOne('SELECT preferred_vendor_id FROM inv_product WHERE id = ?', [$single]));
+        self::assertNull($this->call('PATCH', "products/$single", ['preferred_vendor_id' => ''])['data']['preferred_vendor_id']);
         $db->executeStatement('DROP TABLE bricklink_color_codes');
         self::assertSame(['4109767', '4109770', '4221514'], json_decode($db->fetchOne('SELECT element_ids FROM inv_product WHERE id = ?', [$id]), true));
 
@@ -715,6 +806,19 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame(['pending_receipt', 'pending_receipt', 'partially_received', 'received', 'closed'], $db->fetchFirstColumn("SELECT status FROM inv_document WHERE kind = 'purchase-orders' ORDER BY id"));
         self::assertSame(2, json_decode($db->fetchOne('SELECT items FROM inv_document WHERE id = ?', [$ids[2]]), true)[0]['received_quantity']);
         self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM inv_movement'));
+    }
+
+    public function testPurchaseOrderCreationIncludesImportedChargesAndCredits(): void
+    {
+        [$product, $location] = $this->fixtures();
+        $vendor = $this->call('POST', 'vendors', ['name' => 'Seller'], 201)['data']['id'];
+        $po = $this->call('POST', 'purchase-orders', [
+            'supplier_id' => $vendor, 'vendor_number' => '987654', 'location_id' => $location,
+            'order_date' => '2026-12-14', 'currency' => 'USD', 'shipping' => '6.49', 'tax' => '6.15', 'discount_value' => '0.10',
+            'items' => [['product_id' => $product, 'quantity' => 3, 'unit_price' => '0.096']],
+        ], 201)['data'];
+        self::assertSame('987654', $po['vendor_number']);
+        self::assertSame('12.828', $po['total']);
     }
 
     public function testPurchaseOrderDiscountPreviewAndEditAfterReceipt(): void
@@ -2533,20 +2637,21 @@ final class InventoryApiTest extends WebTestCase
         }
         $db->insert('inv_document', ['kind' => 'stock-transfers', 'number' => 'BACKORDER-TRANSFER', 'status' => 'prepared', 'details' => json_encode(['from_location_id' => $a, 'to_location_id' => $b]), 'items' => json_encode([['id' => 1, 'product_id' => $reserved, 'quantity' => 5]]), 'created_at' => date('Y-m-d H:i:s')]);
         $vendor = $this->call('POST', 'suppliers', ['name' => 'Incoming vendor'], 201)['data']['id'];
-        $this->call('POST', 'purchase-orders', ['supplier_id' => $vendor, 'items' => [['product_id' => $reserved, 'quantity' => 10]]], 201);
+        $this->call('POST', 'purchase-orders', ['supplier_id' => $vendor, 'items' => [['product_id' => $reserved, 'quantity' => 10], ['product_id' => $p, 'quantity' => 1]]], 201);
         $dashboard = $this->call('GET', 'dashboard')['data']['backorderedInventory'];
-        self::assertSame([$p, $reserved, $inactive], array_column($dashboard['data'], 'id'));
-        self::assertSame([-3, -3, -1], array_column($dashboard['data'], 'available_quantity'));
-        self::assertSame([3, 3, 1], array_column($dashboard['data'], 'quantity_needed'));
-        self::assertSame(7, $dashboard['meta']['total_quantity_needed']);
+        self::assertSame([$p, $inactive, $reserved], array_column($dashboard['data'], 'id'));
+        self::assertSame([-3, -1, -3], array_column($dashboard['data'], 'available_quantity'));
+        self::assertSame([1, 0, 10], array_column($dashboard['data'], 'on_order_quantity'));
+        self::assertSame([2, 1, 0], array_column($dashboard['data'], 'quantity_needed'));
+        self::assertSame(3, $dashboard['meta']['total_quantity_needed']);
         self::assertSame(3, $dashboard['meta']['total']);
         self::assertSame($dashboard, $this->call('GET', 'dashboard/backorders'));
         $page = $this->call('GET', 'dashboard/backorders?page=2&per_page=2');
-        self::assertSame([$inactive], array_column($page['data'], 'id'));
+        self::assertSame([$reserved], array_column($page['data'], 'id'));
         self::assertSame(3, $page['meta']['total']);
-        self::assertSame(7, $page['meta']['total_quantity_needed']);
+        self::assertSame(3, $page['meta']['total_quantity_needed']);
         $ascending = $this->call('GET', 'dashboard/backorders?direction=asc&per_page=1');
-        self::assertSame(1, $ascending['data'][0]['quantity_needed']);
+        self::assertSame(0, $ascending['data'][0]['quantity_needed']);
         $available = $this->call('GET', 'dashboard/backorders?sort=available_quantity&per_page=1');
         self::assertSame(-1, $available['data'][0]['available_quantity']);
         $this->call('GET', 'dashboard/backorders?sort=name', [], 422);
@@ -2566,7 +2671,8 @@ final class InventoryApiTest extends WebTestCase
         fclose($stream);
         self::assertCount(4, $rows);
         self::assertSame(['SKU', 'Name', 'Available quantity', 'Quantity needed'], $rows[0]);
-        self::assertSame(['PART-1', 'Brick', '-3', '3'], $rows[1]);
+        self::assertSame(['PART-1', 'Brick', '-3', '2'], $rows[1]);
+        self::assertSame('0', $rows[2][3]);
         self::assertSame(["'=SUM(1,2)", "'=1+1, inactive", '-1', '1'], $rows[3]);
         for ($index = 1; $index <= 22; ++$index) {
             $extra = $this->call('POST', 'products', ['sku' => 'BACKORDER-'.$index, 'name' => 'Backorder '.$index], 201)['data']['id'];
@@ -2580,6 +2686,38 @@ final class InventoryApiTest extends WebTestCase
         $this->client->request('GET', '/api/v1/dashboard/backorders/export');
         self::assertResponseIsSuccessful();
         self::assertCount(26, explode("\n", trim($this->client->getInternalResponse()->getContent())));
+
+        $db->update('inv_product', ['sku' => '3001-05'], ['id' => $p]);
+        $db->update('inv_product', ['sku' => 'A&B'], ['id' => $inactive]);
+        $this->client->request('GET', '/api/v1/dashboard/backorders/wanted-list');
+        self::assertResponseIsSuccessful();
+        self::assertResponseHeaderSame('Content-Type', 'application/xml; charset=UTF-8');
+        self::assertFalse($this->client->getResponse()->headers->has('Content-Disposition'));
+        $xml = simplexml_load_string($this->client->getInternalResponse()->getContent());
+        self::assertSame('INVENTORY', $xml->getName());
+        self::assertCount(24, $xml->ITEM);
+        self::assertSame([], $xml->xpath('//ITEM[ITEMID="RESERVED" or MINQTY=0]'));
+        self::assertSame(['ITEMTYPE' => 'P', 'ITEMID' => '3001', 'COLOR' => '5', 'MINQTY' => '2'], (array) $xml->ITEM[0]);
+        self::assertSame(['ITEMTYPE' => 'P', 'ITEMID' => 'A&B', 'MINQTY' => '1'], (array) $xml->ITEM[1]);
+
+        $db->update('inv_product', ['element_ids' => '["6016172","6016173"]'], ['id' => $p]);
+        $db->update('inv_product', ['preferred_vendor_id' => '300526'], ['id' => $reserved]);
+        $db->update('inv_product', ['element_ids' => '[407026,4158848]'], ['id' => $inactive]);
+        $db->update('inv_product', ['preferred_vendor_id' => '4548180'], ['id' => $extra]);
+        $db->update('inv_product', ['preferred_vendor_id' => '6016173'], ['id' => $p]);
+        $this->client->request('GET', '/api/v1/dashboard/backorders/pick-a-brick');
+        self::assertResponseIsSuccessful();
+        self::assertResponseHeaderSame('Content-Type', 'text/csv; charset=UTF-8');
+        self::assertResponseHeaderSame('Content-Disposition', 'attachment; filename="lego-pick-a-brick.csv"');
+        self::assertSame("elementId,quantity\r\n6016173,2\r\n4548180,1\r\n", $this->client->getInternalResponse()->getContent());
+
+        $this->client->request('GET', '/api/v1/dashboard/backorders/table');
+        self::assertResponseIsSuccessful();
+        self::assertResponseHeaderSame('Content-Type', 'text/html; charset=UTF-8');
+        $html = $this->client->getInternalResponse()->getContent();
+        self::assertSame(25, substr_count($html, '<tr><td>'));
+        self::assertStringContainsString('<td>A&amp;B</td>', $html);
+        self::assertStringContainsString('<td>RESERVED</td><td>Reserved product</td><td>-3</td><td>10</td><td>0</td>', $html);
 
         $this->client->setServerParameter('HTTP_AUTHORIZATION', '');
         $this->call('GET', 'dashboard/backorders', [], 401);

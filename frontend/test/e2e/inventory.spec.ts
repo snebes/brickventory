@@ -911,24 +911,48 @@ test('dashboard links to sortable paginated backorders with CSV download', async
     await expect(section.locator('tbody tr').first()).toContainText('Backordered item 23')
     await expect(section.getByRole('columnheader', { name: 'On order' })).toBeVisible()
     await expect(section.getByRole('button', { name: 'Next backorders' })).toHaveCount(0)
+    const xml = '<INVENTORY>\n<ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>3001</ITEMID><MINQTY>3</MINQTY></ITEM>\n</INVENTORY>'
+    await page.route('**/api/inventory/dashboard/backorders/wanted-list', (route) =>
+        route.fulfill({ contentType: 'application/xml', body: xml }),
+    )
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    const exportsButton = section.getByRole('button', { name: 'Export Parts' })
+    const wantedList = section.getByRole('button', { name: 'Bricklink XML' })
+    await exportsButton.click()
+    await expect(section.getByRole('link', { name: 'HTML Table' })).toHaveAttribute('href', '/api/inventory/dashboard/backorders/table')
+    await page.keyboard.press('Escape')
+    await expect(wantedList).toBeHidden()
+    await exportsButton.click()
+    await wantedList.click()
+    const dialog = page.getByRole('dialog', { name: 'Bricklink Wanted List' })
+    await expect(dialog.getByLabel('Wanted list XML')).toHaveValue(xml)
+    await dialog.getByRole('button', { name: 'Copy to clipboard' }).click()
+    await expect(dialog.getByRole('status')).toContainText('XML copied')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(xml)
+    await dialog.getByRole('button', { name: 'Close' }).click()
+    await expect(dialog).toBeHidden()
     await section.getByRole('link', { name: 'View all backorders' }).click()
     await expect(page).toHaveURL(/\/backorders$/)
+    await exportsButton.click()
+    await wantedList.click()
+    await expect(dialog.getByLabel('Wanted list XML')).toHaveValue(xml)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
     await expect(section.locator('th[aria-sort="descending"]')).toContainText('Quantity needed')
     await section.getByRole('button', { name: 'Quantity needed' }).click()
     await expect(section.locator('tbody tr').first()).toContainText('Backordered item 1')
     await section.getByRole('button', { name: 'Next backorders', exact: true }).click()
     await expect(section.locator('tbody tr')).toHaveCount(3)
     await expect(section.getByRole('link', { name: 'Backordered item 23', exact: true })).toBeVisible()
+    await page.route('**/api/inventory/dashboard/backorders/pick-a-brick', (route) =>
+        route.fulfill({ contentType: 'text/csv', body: 'elementId,quantity\r\n6016172,2\r\n' }),
+    )
+    await exportsButton.click()
     const downloadPromise = page.waitForEvent('download')
-    await section.getByRole('link', { name: 'Download backordered inventory CSV', exact: true }).click()
+    await section.getByRole('link', { name: 'LEGO Pick-A-Brick CSV' }).click()
     const download = await downloadPromise
-    expect(download.suggestedFilename()).toBe('backordered-inventory.csv')
-    const file = await download.path()
-    const fs = await import('node:fs/promises')
-    const csv = await fs.readFile(file!, 'utf8')
-    expect(csv.trim().split(/\r?\n/)).toHaveLength(24)
-    expect(csv).toContain('BACK-1')
-    expect(csv).toContain('BACK-23')
+    expect(download.suggestedFilename()).toBe('lego-pick-a-brick.csv')
+    await expect(wantedList).toBeHidden()
     await section.getByRole('button', { name: 'Previous backorders', exact: true }).click()
     await expect(section.getByRole('link', { name: 'Backordered item 1', exact: true })).toBeVisible()
     await section.getByRole('button', { name: 'On order' }).click()
@@ -1865,4 +1889,76 @@ test('location management shows active status without legacy contact fields', as
         name: 'Storage site',
         is_active: true,
     })
+})
+
+test('item shows the preferred LEGO image and each listed design', async ({ page }) => {
+    await login(page)
+    await page.route(/\/(300526|6596024)\.jpg$/, (route) =>
+        route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>' }),
+    )
+    await page.goto('/products/1')
+    const lego = page.getByRole('region', { name: 'LEGO Information' })
+    await expect(page.locator('#primary-information')).not.toContainText('LEGO design ID')
+    const preferred = lego.locator('details').first()
+    await expect(preferred.locator('summary')).toContainText('Preferred')
+    await expect(preferred.locator('summary')).toContainText('$0.09')
+    const image = preferred.getByRole('img', { name: 'LEGO element 6596024' })
+    await expect(image).toHaveAttribute('src', /^data:image\/png;base64,/)
+    await expect(image).toHaveJSProperty('naturalWidth', 1)
+    await expect(preferred).toContainText(/LEGO design ID\s*7532/)
+    for (const value of ['BRICK 1X1, 1/4 CIRCLE', 'Brick Yellow', '5', '#ccb98d', 'Yellow', 'Bricks', 'Bricks, Round & Angles']) {
+        await expect(preferred.getByText(value, { exact: true })).toBeVisible()
+    }
+    const other = lego.locator('details').last()
+    await expect(other.locator('summary')).toContainText('Out of stock')
+    await other.locator('summary').click()
+    await expect(other.getByText('3005', { exact: true })).toBeVisible()
+    await expect(other.getByRole('img')).toHaveAttribute('src', '/300526.jpg')
+    await page.getByRole('tab', { name: 'Pricing', exact: true }).click()
+    await expect(lego).toBeVisible()
+    await expect(page.locator('#pricing')).not.toContainText('Pick-A-Brick')
+})
+
+test('pastes BrickLink order XML into a reviewable new purchase order', async ({ page, request }) => {
+    await request.post(`${backend}/api/v1/products`, {
+        headers: { Authorization: 'Bearer frontend-test-token' },
+        data: { sku: '3001-05', name: 'Brick', price: '1.00', details: {} },
+    })
+    await login(page)
+    await page.goto('/purchase-orders/new')
+    await page.getByRole('button', { name: 'Paste BrickLink order XML' }).click()
+    const dialog = page.getByRole('dialog')
+    const source = dialog.locator('textarea')
+    const validate = dialog.getByRole('button', { name: 'Validate items' })
+    await source.fill('<ORDERS><ORDER>')
+    await validate.click()
+    await expect(dialog.getByRole('alert')).toContainText('Invalid XML')
+    await source.fill('<ORDERS><ORDER/><ORDER/></ORDERS>')
+    await validate.click()
+    await expect(dialog.getByRole('alert')).toContainText('exactly one')
+    await source.fill(`<ORDERS><ORDER>
+        <ORDERID>987654</ORDERID><ORDERDATE>12/14/2026</ORDERDATE><SELLER>Brick supply</SELLER>
+        <BASECURRENCYCODE>USD</BASECURRENCYCODE><BASEGRANDTOTAL>12.43</BASEGRANDTOTAL>
+        <ORDERSHIPPING>6.49</ORDERSHIPPING><ORDERSALESTAX>6.15</ORDERSALESTAX><ORDERCREDIT>0.10</ORDERCREDIT>
+        <ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>3001</ITEMID><COLOR>5</COLOR><QTY>3</QTY><PRICE>0.096</PRICE><SALE>20</SALE></ITEM>
+        <ITEM><ITEMTYPE>S</ITEMTYPE><ITEMID>75884-1</ITEMID><COLOR>0</COLOR><QTY>1</QTY><PRICE>19.992</PRICE></ITEM>
+    </ORDER></ORDERS>`)
+    await validate.click()
+    await expect(dialog.getByRole('button', { name: 'Import 2 items' })).toBeDisabled()
+    await expect(dialog.getByRole('link', { name: 'Create product in new tab' })).toHaveAttribute('href', '/products/new?sku=75884-1')
+    await dialog.getByRole('button', { name: 'Remove pasted row 2' }).click()
+    await dialog.getByRole('button', { name: 'Validate corrections' }).click()
+    await dialog.getByRole('button', { name: 'Import 1 item' }).click()
+    await expect(page.locator('#field-vendor_number')).toHaveValue('987654')
+    await expect(page.locator('#field-order_date')).toHaveValue('2026-12-14')
+    await expect(page.locator('#field-supplier_id')).toHaveValue('Brick supply')
+    await expect(page.locator('#field-shipping')).toHaveValue('6.49')
+    await expect(page.locator('#field-tax')).toHaveValue('6.15')
+    await expect(page.locator('#field-discount_value')).toHaveValue('0.10')
+    await expect(page.getByRole('button', { name: 'Paste BrickLink order XML' })).toBeDisabled()
+    await savePurchaseOrder(page)
+    await expect(page.getByRole('heading', { name: /PURCHASE-ORDERS-/ })).toBeVisible()
+    const state = await (await request.get(`${backend}/__state`)).json()
+    const order = state.records['purchase-orders'][0]
+    expect(order.items[0]).toMatchObject({ quantity: 3, unit_price: '0.096' })
 })

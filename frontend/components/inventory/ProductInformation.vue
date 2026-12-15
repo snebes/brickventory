@@ -2,6 +2,7 @@
 import { productSections, type Field, type InventoryRecord } from '~/shared/inventory'
 import { display } from '~/utils/inventory'
 import InventoryBadge from './InventoryBadge.vue'
+import PickABrickDetails from './PickABrickDetails.vue'
 import InventoryFields from './InventoryFields.vue'
 
 const props = defineProps<{
@@ -10,6 +11,12 @@ const props = defineProps<{
     disabled?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>] }>()
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+const legoParts = computed(() => {
+    const preferred = props.record?.preferred_vendor_id
+    const parts = props.record?.pick_a_brick_prices ?? []
+    return [...parts].sort((a, b) => Number(b.element_id === preferred) - Number(a.element_id === preferred))
+})
 const [primary, ...fieldTabs] = productSections
 const relatedTabs = [
     { id: 'vendors', title: 'Vendors' },
@@ -121,6 +128,37 @@ function revealInvalidField(event: Event) {
                     </dl>
                     <slot v-if="section.id === 'inventory-settings'" name="inventory-by-location" />
                 </section>
+                <section v-if="record && section === primary" class="panel product-section" aria-labelledby="lego-title">
+                    <header class="section-header">
+                        <h2 id="lego-title">LEGO Information</h2>
+                        <p v-if="legoParts.length" class="muted">Pick-A-Brick US · Updated {{ legoParts[0].fetched_at }} UTC</p>
+                    </header>
+                    <p v-if="!legoParts.length" class="muted">No matching US listing in the latest catalog.</p>
+                    <details v-for="(part, index) in legoParts" :key="part.element_id" class="lego-listing" :open="index === 0">
+                        <summary>
+                            Element {{ part.element_id }}
+                            <span v-if="part.element_id === record.preferred_vendor_id" class="badge">Preferred</span>
+                            <span class="muted">{{ usd.format(part.usd_cents / 100) }} · {{ part.availability === 'AVAILABLE' ? 'Available' : 'Out of stock' }}</span>
+                        </summary>
+                        <div class="lego-body">
+                            <img
+                                :src="part.image_data_uri || part.image_url"
+                                :alt="'LEGO element ' + part.element_id"
+                                width="128"
+                                height="128"
+                                loading="lazy"
+                                referrerpolicy="no-referrer"
+                            />
+                            <dl class="details-grid">
+                                <div>
+                                    <dt>LEGO design ID</dt>
+                                    <dd>{{ part.design_id ?? '—' }}</dd>
+                                </div>
+                                <PickABrickDetails :part="part" />
+                            </dl>
+                        </div>
+                    </details>
+                </section>
             </div>
         </template>
 
@@ -138,3 +176,36 @@ function revealInvalidField(event: Event) {
         </template>
     </div>
 </template>
+
+<style scoped>
+.lego-listing {
+    border-top: 1px solid hsl(var(--border-subtle));
+}
+.lego-listing summary {
+    padding-block: 12px;
+    cursor: pointer;
+    font-weight: 600;
+}
+.lego-listing summary span {
+    margin-inline-start: 8px;
+}
+.lego-listing .muted {
+    display: inline-block;
+    font-weight: 400;
+}
+.lego-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    padding-block: 8px 16px;
+}
+.lego-body img {
+    object-fit: contain;
+    border-radius: 8px;
+}
+.lego-body dl {
+    flex: 1 1 360px;
+    margin: 0;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+}
+</style>

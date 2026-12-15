@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import type { BackorderedInventoryPage, BackorderSort } from '~/shared/dashboard'
 
+import BackorderExports from './BackorderExports.vue'
+import WantedListDialog from './WantedListDialog.vue'
+
+const showWantedList = ref(false)
 const props = defineProps<{
     result: BackorderedInventoryPage
     sort?: BackorderSort
@@ -24,16 +28,11 @@ const last = computed(() => first.value + props.result.data.length - 1)
                 <span class="badge pending">{{ result.meta.total }} items</span>
             </div>
             <NuxtLink v-if="!sort" to="/backorders">View all backorders</NuxtLink>
-            <a
-                href="/api/inventory/dashboard/backorders/export"
-                download="backordered-inventory.csv"
-                aria-label="Download backordered inventory CSV"
-                >Download CSV</a
-            >
+            <BackorderExports @wanted-list="showWantedList = true" />
         </header>
         <p class="muted">
-            Items with negative available inventory across all locations. Quantity needed brings availability back to
-            zero.
+            Items with negative available inventory across all locations. Quantity needed is the remaining shortage after
+            subtracting units already on order.
         </p>
         <div v-if="result.data.length" class="table-viewport">
             <table>
@@ -89,5 +88,6 @@ const last = computed(() => first.value + props.result.data.length - 1)
                 Next backorders
             </button>
         </footer>
+        <WantedListDialog v-if="showWantedList" @close="showWantedList = false" />
     </section>
 </template>

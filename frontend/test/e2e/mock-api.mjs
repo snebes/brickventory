@@ -96,6 +96,15 @@ function reset() {
             id: 1,
             sku: 'BRICK-RED',
             name: 'Red brick',
+            preferred_vendor_id: '6596024',
+            pick_a_brick_prices: [
+                { element_id: '300526', design_id: '3005', image_url: '/300526.jpg', usd_cents: 12, availability: 'OUT_OF_STOCK', fetched_at: now },
+                { element_id: '6596024', design_id: '7532', part_name: 'BRICK 1X1, 1/4 CIRCLE',
+                  color_name: 'Brick Yellow', color_id: '5', color_hex: '#ccb98d', color_family: 'Yellow',
+                  category: 'Bricks', subcategory: 'Bricks, Round & Angles', image_url: '/6596024.jpg',
+                  image_data_uri: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                  usd_cents: 9, availability: 'AVAILABLE', fetched_at: now },
+            ],
             price: '1.25',
             cost: '0.50',
             stock: 10,
@@ -940,14 +949,16 @@ createServer(async (req, res) => {
         }
     }
     if (req.method === 'GET') {
+        let data = records[resource]
         if (resource === 'purchase-orders')
-            for (const row of records[resource]) {
-                row.edit_token = poToken(row)
-                row.warehouse_id = row.details.warehouse_id || null
-                row.order_date = row.details.order_date || row.created_at.slice(0, 10)
-            }
+            data = data.map((row) => ({
+                ...row,
+                edit_token: poToken(row),
+                warehouse_id: row.details.warehouse_id || null,
+                order_date: row.details.order_date || row.created_at.slice(0, 10),
+            }))
         if (id) {
-            const row = records[resource].find((record) => record.id === Number(id))
+            const row = data.find((record) => record.id === Number(id))
             if (!row) return json(404, { message: 'Record not found.' })
             if (resource === 'orders') {
                 const location = records.locations.find((l) => l.id === row.details.location_id)
@@ -975,7 +986,6 @@ createServer(async (req, res) => {
                 return json(200, { data: { ...row, can_delete: ['draft', 'cancelled', 'completed'].includes(row.status) } })
             return json(200, { data: row })
         }
-        let data = records[resource]
         if (url.searchParams.get('selectable') === 'true' && ['warehouses', 'locations', 'sales-channels'].includes(resource))
             data = data.filter((row) => row.is_active !== false)
         if (resource === 'locations' && url.searchParams.has('warehouse_id'))

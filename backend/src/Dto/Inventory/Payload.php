@@ -87,6 +87,7 @@ final readonly class Payload
         public ?string $tracking_number = null,
         public ?string $carrier = null,
         public ?string $barcode = null,
+        public ?string $preferred_vendor_id = null,
         public ?int $min_stock = null,
         public ?int $warehouse_id = null,
         public ?int $stock_location_id = null,

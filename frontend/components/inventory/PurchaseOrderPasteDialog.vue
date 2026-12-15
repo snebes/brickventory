@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { parseBrickLinkOrder, type BrickLinkOrder } from '~/shared/brickLinkOrder'
 import InventoryMoneyInput from './InventoryMoneyInput.vue'
 import PurchaseOrderItemSelect from './PurchaseOrderItemSelect.vue'
 import type { PurchaseOrderItem } from '~/shared/purchaseOrders'
@@ -11,13 +12,19 @@ import {
 } from '~/shared/purchaseOrderPaste'
 import { errorMessage } from '~/utils/inventory'
 const props = withDefaults(
-    defineProps<{ supplierId?: number | string; currency?: string; resource?: 'purchase-orders' | 'orders' }>(),
+    defineProps<{ brickLink?: boolean; supplierId?: number | string; currency?: string; resource?: 'purchase-orders' | 'orders' }>(),
     { resource: 'purchase-orders' },
 )
 const salesOrder = computed(() => props.resource === 'orders'),
     rateLabel = computed(() => (salesOrder.value ? 'Unit price' : 'Rate')),
     orderLabel = computed(() => (salesOrder.value ? 'sales order' : 'purchase order'))
-const emit = defineEmits<{ close: []; append: [PurchaseOrderPasteResult[]] }>()
+const emit = defineEmits<{
+    close: []
+    append: [PurchaseOrderPasteResult[]]
+    importOrder: [order: BrickLinkOrder, results: PurchaseOrderPasteResult[], vendorId?: number]
+}>()
+const order = ref<BrickLinkOrder>()
+const vendorId = ref<number>()
 const api = useInventoryApi()
 const dialog = ref<HTMLDialogElement>(),
     sourceInput = ref<HTMLTextAreaElement>()
@@ -58,7 +65,8 @@ function remove(index: number) {
     invalidate()
 }
 function back() {
-    source.value = purchaseOrderPasteText(rows.value, rateLabel.value)
+    if (!props.brickLink) source.value = purchaseOrderPasteText(rows.value, rateLabel.value)
+    order.value = undefined
     invalidate()
     stage.value = 'paste'
     nextTick(() => sourceInput.value?.focus())
@@ -70,7 +78,19 @@ async function validate() {
     results.value = []
     try {
         if (stage.value === 'paste') {
-            rows.value = parsePurchaseOrderPaste(source.value, rateLabel.value)
+            if (props.brickLink) {
+                const parsed = parseBrickLinkOrder(source.value)
+                busy.value = true
+                vendorId.value = undefined
+                if (parsed.seller && !props.supplierId) {
+                    const vendors = await api.list('suppliers', { search: parsed.seller, is_active: true, per_page: 20 })
+                    if (current !== generation) return
+                    const exact = vendors.data.filter((v) => v.name?.trim().toLowerCase() === parsed.seller.toLowerCase())
+                    if (exact.length === 1 && vendors.meta.total === vendors.data.length) vendorId.value = exact[0]!.id
+                }
+                order.value = parsed
+                rows.value = parsed.rows
+            } else rows.value = parsePurchaseOrderPaste(source.value, rateLabel.value)
             results.value = []
             dirty.value = true
             stage.value = 'review'
@@ -86,8 +106,8 @@ async function validate() {
                     rate,
                     ...(product_id ? { product_id } : {}),
                 })),
-                supplier_id: !salesOrder.value ? props.supplierId || undefined : undefined,
-                currency: /^[A-Z]{3}$/.test(props.currency || '') ? props.currency : undefined,
+                supplier_id: !salesOrder.value ? props.supplierId || vendorId.value || undefined : undefined,
+                currency: order.value?.currency ?? (/^[A-Z]{3}$/.test(props.currency || '') ? props.currency : undefined),
             },
         })
         if (current !== generation) return
@@ -117,7 +137,8 @@ async function validate() {
 function append() {
     if (!canAppend.value) return
     appending.value = true
-    emit('append', results.value)
+    if (order.value) emit('importOrder', order.value, results.value, vendorId.value)
+    else emit('append', results.value)
 }
 function close() {
     ++generation
@@ -148,42 +169,56 @@ onBeforeUnmount(() => {
                     <header class="section-header">
                         <div>
                             <p class="eyebrow">{{ salesOrder ? 'Sales order' : 'Purchase order' }}</p>
-                            <h2 id="po-paste-title">{{ stage === 'paste' ? 'Paste items' : 'Review pasted items' }}</h2>
+                            <h2 id="po-paste-title">{{ brickLink ? (order ? 'Review BrickLink order' : 'Paste BrickLink order XML') : stage === 'paste' ? 'Paste items' : 'Review pasted items' }}</h2>
                         </div>
                         <button type="button" aria-label="Close pasted items" @click="close">×</button>
                     </header>
                     <template v-if="stage === 'paste'">
-                        <p>
-                            Copy three columns from Excel or paste CSV: <strong>Item, Quantity, {{ rateLabel }}</strong
-                            >.
-                            {{
-                                salesOrder
-                                    ? 'Item can be the product SKU, LEGO element ID, or exact name.'
-                                    : 'Item can be the product SKU, LEGO element ID, or the selected vendor’s SKU.'
-                            }}
-                            An Item, Quantity, {{ rateLabel }} header is optional.
-                        </p>
-                        <p class="muted">
-                            {{ salesOrder ? 'Unit prices' : 'Rates' }} accept up to 10 decimals, round to 4, and display
-                            2. Existing lines stay unchanged.
-                        </p>
-                        <label for="po-paste-source">Items from Excel or CSV</label>
+                        <template v-if="brickLink">
+                            <p>Paste one BrickLink order to review its vendor, order number, date, charges and items before saving.</p>
+                            <label for="po-paste-source">BrickLink order XML</label>
+                        </template>
+                        <template v-else>
+                            <p>
+                                Copy three columns from Excel or paste CSV: <strong>Item, Quantity, {{ rateLabel }}</strong
+                                >.
+                                {{
+                                    salesOrder
+                                        ? 'Item can be the product SKU, LEGO element ID, or exact name.'
+                                        : 'Item can be the product SKU, LEGO element ID, or the selected vendor’s SKU.'
+                                }}
+                                An Item, Quantity, {{ rateLabel }} header is optional.
+                            </p>
+                            <p class="muted">
+                                {{ salesOrder ? 'Unit prices' : 'Rates' }} accept up to 10 decimals, round to 4, and display
+                                2. Existing lines stay unchanged.
+                            </p>
+                            <label for="po-paste-source">Items from Excel or CSV</label>
+                        </template>
                         <textarea
                             id="po-paste-source"
                             ref="sourceInput"
                             v-model="source"
                             rows="10"
                             :disabled="busy"
-                            :placeholder="`Item\tQuantity\t${rateLabel}\nBRICK-RED\t10\t0.75`"
+                            :placeholder="brickLink ? '<ORDERS>…</ORDERS>' : `Item\tQuantity\t${rateLabel}\nBRICK-RED\t10\t0.75`"
                             spellcheck="false"
                         />
                     </template>
                     <template v-else>
+                        <template v-if="order">
+                            <p><strong>BrickLink #{{ order.number }}</strong> · {{ order.seller }} · {{ order.date }}
+                                · {{ order.currency }} {{ order.total }}</p>
+                            <p>Shipping and fees {{ order.shipping }} · Tax {{ order.tax }} · Credits {{ order.discount }}</p>
+                            <p class="muted">Import replaces the draft order number, date, currency and charges.
+                                {{ supplierId ? 'Your selected vendor will be kept.' : vendorId ? 'The seller matches an existing vendor.' : 'Select or create a vendor after importing.' }}
+                                Check the final total if you change any lots.</p>
+                        </template>
                         <p>
                             Check the matched items, quantities and rates. Correct or remove any row, then validate
                             again before appending. Each row becomes a separate {{ orderLabel }} line.
                         </p>
-                        <p v-if="!salesOrder && !supplierId" class="muted">
+                        <p v-if="!salesOrder && !supplierId && !order" class="muted">
                             No vendor is selected. Use product SKUs or LEGO element IDs. Select a vendor to match vendor SKUs.
                         </p>
                         <div class="table-viewport">
@@ -215,8 +250,8 @@ onBeforeUnmount(() => {
                                                 :model-value="row.product_id || ''"
                                                 :sku="row.item"
                                                 :lookup-path="`${resource}/items`"
-                                                :supplier-id="supplierId"
-                                                :currency="currency"
+                                                :supplier-id="supplierId || vendorId"
+                                                :currency="order?.currency || currency"
                                                 :disabled="busy"
                                                 :popup-target="dialog"
                                                 :invalid="!!results[index]?.errors.item"
@@ -288,6 +323,12 @@ onBeforeUnmount(() => {
                                                 </li>
                                             </ul>
                                             <span v-else>Needs validation</span>
+                                            <NuxtLink
+                                                v-if="order && results[index]?.errors.item"
+                                                :to="{ path: '/products/new', query: { sku: row.item } }"
+                                                target="_blank"
+                                                rel="noopener"
+                                            >Create product in new tab</NuxtLink>
                                         </td>
                                         <td>
                                             <button
@@ -331,7 +372,7 @@ onBeforeUnmount(() => {
                             :disabled="!canAppend"
                             @click="append"
                         >
-                            Append {{ rows.length }} {{ rows.length === 1 ? 'item' : 'items' }}
+                            {{ order ? 'Import' : 'Append' }} {{ rows.length }} {{ rows.length === 1 ? 'item' : 'items' }}
                         </button>
                     </footer>
                 </form>

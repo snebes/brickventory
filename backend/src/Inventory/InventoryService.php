@@ -428,7 +428,7 @@ final class InventoryService
             if (Document::class === $class || 'stock-adjustments' === $resource) {
                 $allowed = match ($resource) {
                     'orders' => ['sales_channel_id', 'channel_order_number', 'customer_name', 'location_id', 'items', 'status', 'tax', 'shipping', 'discount_value', 'currency', 'order_date', 'customer_email', 'customer_address', 'source', 'external_id', 'metadata', 'approval_required', 'stock_location_id'],
-                    'purchase-orders' => ['supplier_id', 'vendor_number', 'items', 'notes', 'status', 'tax', 'shipping', 'currency', 'order_date', 'expected_date', 'payment_terms', 'location_id', 'warehouse_id', 'stock_location_id'],
+                    'purchase-orders' => ['supplier_id', 'vendor_number', 'items', 'notes', 'status', 'tax', 'shipping', 'discount_value', 'currency', 'order_date', 'expected_date', 'payment_terms', 'location_id', 'warehouse_id', 'stock_location_id'],
                     'stock-audits' => ['location_id', 'items', 'notes'],
                     'stock-transfers' => ['from_location_id', 'to_location_id', 'items', 'notes', 'status', 'approval_required', 'shipping_method', 'estimated_arrival'],
                     default => ['product_id', 'location_id', 'quantity', 'type', 'reason'],
@@ -1399,7 +1399,7 @@ final class InventoryService
 
             return;
         }
-        $allowed = $record instanceof SalesChannel ? ['name', 'is_active'] : ($record instanceof Product ? ['name', 'sku', 'description', 'price', 'cost', 'is_active', 'barcode', 'min_stock', 'unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock'] : ($record instanceof Location ? ['name', 'code', 'warehouse_id', 'parent_id', 'aisle', 'shelf', 'bin', 'is_active'] : ($record instanceof Warehouse ? ['name', 'metadata', 'is_active'] : ['name', 'email', 'phone', 'company_name', 'contact_name', 'billing_address', 'shipping_address', 'address', 'city', 'country', 'tax_id', 'payment_terms', 'currency', 'notes', 'is_active', 'code', 'state', 'zip_code', 'website', 'rating', 'metadata', 'billing_city', 'billing_state', 'billing_zip_code', 'billing_country', 'shipping_city', 'shipping_state', 'shipping_zip_code', 'shipping_country', 'credit_limit'])));
+        $allowed = $record instanceof SalesChannel ? ['name', 'is_active'] : ($record instanceof Product ? ['name', 'sku', 'description', 'price', 'cost', 'is_active', 'barcode', 'preferred_vendor_id', 'min_stock', 'unit', 'metadata', 'reorder_point', 'reorder_quantity', 'max_stock'] : ($record instanceof Location ? ['name', 'code', 'warehouse_id', 'parent_id', 'aisle', 'shelf', 'bin', 'is_active'] : ($record instanceof Warehouse ? ['name', 'metadata', 'is_active'] : ['name', 'email', 'phone', 'company_name', 'contact_name', 'billing_address', 'shipping_address', 'address', 'city', 'country', 'tax_id', 'payment_terms', 'currency', 'notes', 'is_active', 'code', 'state', 'zip_code', 'website', 'rating', 'metadata', 'billing_city', 'billing_state', 'billing_zip_code', 'billing_country', 'shipping_city', 'shipping_state', 'shipping_zip_code', 'shipping_country', 'credit_limit'])));
         if (array_diff(array_keys($data), $allowed)) {
             $this->invalid('Unsupported fields: '.implode(', ', array_diff(array_keys($data), $allowed)));
         }
@@ -1440,6 +1440,12 @@ final class InventoryService
                     $this->invalid($field.' cannot be negative.');
                 }
                 $record->details[$field] = $value;
+            } elseif ('preferred_vendor_id' === $field) {
+                $value = trim($value);
+                if (strlen($value) > 100 || ('' !== $value && !ctype_digit($value))) {
+                    $this->invalid('Preferred vendor ID must contain only digits.');
+                }
+                $record->preferredVendorId = '' === $value ? null : $value;
             } elseif ('min_stock' === $field) {
                 $value = $this->integer($data, $field);
                 if ($value < 0) {

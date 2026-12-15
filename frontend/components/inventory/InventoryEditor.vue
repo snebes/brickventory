@@ -2,7 +2,10 @@
 import PurchaseOrderEditorFields from './PurchaseOrderEditorFields.vue'
 import PurchaseOrderItems from './PurchaseOrderItems.vue'
 import SalesOrderItems from './SalesOrderItems.vue'
-import { emptyPurchaseOrderLine } from '~/shared/purchaseOrders'
+import PurchaseOrderPasteDialog from './PurchaseOrderPasteDialog.vue'
+import type { BrickLinkOrder } from '~/shared/brickLinkOrder'
+import { appendPurchaseOrderPaste, type PurchaseOrderPasteResult } from '~/shared/purchaseOrderPaste'
+import { emptyPurchaseOrderLine, purchaseOrderLines } from '~/shared/purchaseOrders'
 import { inventoryResources, type InventoryRecord, type InventoryLine } from '~/shared/inventory'
 import { formValues, formPayload, linePayload, errorMessage, canEdit } from '~/utils/inventory'
 import InventoryFields from './InventoryFields.vue'
@@ -20,9 +23,10 @@ if (record.value && !canEdit(props.resource, record.value))
 const hasReceipts = computed(
     () => (record.value?.items || []).some((l) => l.received_quantity > 0) || !!record.value?.details?.receipts?.length,
 )
+const importedOrder = ref('')
 const fields = computed(() =>
     config.fields.filter((field) => {
-        if (!props.id) return props.resource !== 'purchase-orders' || field.key !== 'discount_value'
+        if (!props.id) return props.resource !== 'purchase-orders' || field.key !== 'discount_value' || !!importedOrder.value
         if (['orders', 'purchase-orders'].includes(props.resource)) return field.key !== 'approval_required'
         return props.resource !== 'stock-transfers' || field.key === 'notes'
     }).map((field) =>
@@ -53,7 +57,26 @@ const lines = ref<InventoryLine[]>(
 )
 // A dashboard suggestion opens a reviewable draft; it never creates stock or a PO automatically.
 const route = useRoute()
-let purchaseOrderCurrency: string | undefined = record.value?.details?.currency
+if (!props.id && props.resource === 'products' && typeof route.query.sku === 'string')
+    values.value.sku = route.query.sku
+const purchaseOrderCurrency = ref<string | undefined>(record.value?.details?.currency)
+const pasteBrickLink = ref(false)
+function importBrickLink(order: BrickLinkOrder, results: PurchaseOrderPasteResult[], vendorId?: number) {
+    lines.value = appendPurchaseOrderPaste([], results, 0)
+    values.value = {
+        ...values.value,
+        supplier_id: vendorId ?? values.value.supplier_id,
+        vendor_number: order.number,
+        order_date: order.date,
+        shipping: order.shipping,
+        tax: order.tax,
+        discount_value: order.discount,
+    }
+    purchaseOrderCurrency.value = order.currency
+    importedOrder.value = [`BrickLink #${order.number}`, order.seller, order.total && `Original total ${order.total} ${order.currency}`]
+        .filter(Boolean).join(' · ')
+    pasteBrickLink.value = false
+}
 if (!props.id && props.resource === 'purchase-orders') {
     const expectedDate = new Date(values.value.order_date)
     expectedDate.setUTCDate(expectedDate.getUTCDate() + 7)
@@ -82,7 +105,7 @@ if (!props.id && props.resource === 'purchase-orders') {
         ]
         if (Number.isSafeInteger(supplierId) && supplierId > 0) values.value.supplier_id = supplierId
         if (typeof route.query.currency === 'string' && /^[A-Z]{3}$/.test(route.query.currency))
-            purchaseOrderCurrency = route.query.currency
+            purchaseOrderCurrency.value = route.query.currency
     }
 }
 if (['purchase-orders', 'orders'].includes(props.resource)) {
@@ -105,10 +128,12 @@ async function save() {
     try {
         if (poLookupBusy.value) throw new Error('Wait for the vendor item details to finish loading before saving.')
         const body = formPayload(fields.value, values.value)
+        if (props.resource === 'products' && record.value?.preferred_vendor_id && !values.value.preferred_vendor_id)
+            body.preferred_vendor_id = ''
         if (props.resource === 'purchase-orders') {
             if (props.id) body.discount_value ??= '0.00'
             if (!body.supplier_id) throw new Error('Select or create a vendor before saving the purchase order.')
-            if (!props.id && purchaseOrderCurrency) body.currency = purchaseOrderCurrency
+            if (!props.id && purchaseOrderCurrency.value) body.currency = purchaseOrderCurrency.value
         }
         if (config.document)
             body.items = linePayload(
@@ -149,6 +174,13 @@ async function save() {
                 <p v-else-if="resource !== 'products'">{{ config.description }}</p>
             </div>
             <div v-if="resource === 'purchase-orders'" class="actions">
+                <button
+                    v-if="!id"
+                    type="button"
+                    :disabled="busy || poLookupBusy || purchaseOrderLines(lines).length > 0"
+                    title="Import into a new purchase order with no existing lines"
+                    @click="pasteBrickLink = true"
+                >Paste BrickLink order XML</button>
                 <NuxtLink class="button" :to="id ? `/purchase-orders/${id}` : '/purchase-orders'"
                     >Back to purchase orders</NuxtLink
                 ><button type="submit" form="inventory-editor-form" class="primary" :disabled="busy || poLookupBusy">
@@ -162,6 +194,14 @@ async function save() {
                 </button>
             </div>
         </header>
+        <PurchaseOrderPasteDialog
+            v-if="pasteBrickLink"
+            brick-link
+            :supplier-id="values.supplier_id"
+            @close="pasteBrickLink = false"
+            @import-order="importBrickLink"
+        />
+        <p v-if="importedOrder" role="status">{{ importedOrder }} · Review vendor, location and totals before saving.</p>
         <div v-if="loadError" class="error" role="alert">
             {{ errorMessage(loadError) }} <NuxtLink :to="`/${resource}`">Return to list</NuxtLink>
         </div>
@@ -199,6 +239,7 @@ async function save() {
                 :fields="fields"
                 :disabled="busy"
             /><PurchaseOrderItems
+                :key="importedOrder"
                 :amounts="poAmounts"
                 v-if="resource === 'purchase-orders'"
                 v-model="lines"

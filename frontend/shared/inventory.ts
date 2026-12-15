@@ -74,6 +74,7 @@ export const productSections = [
             name,
             field('sku', 'SKU', 'text', { required: true }),
             field('barcode', 'Barcode'),
+            field('preferred_vendor_id', 'Preferred vendor ID'),
             field('unit', 'Unit', 'text', { detail: true }),
             field('description', 'Description', 'textarea'),
             active,

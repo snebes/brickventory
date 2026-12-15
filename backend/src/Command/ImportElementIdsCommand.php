@@ -18,7 +18,7 @@ final readonly class ImportElementIdsCommand
     public function __invoke(SymfonyStyle $io): int
     {
         $last = $updated = $matched = 0;
-        while ($products = $this->db->fetchAllAssociative('SELECT id, sku, element_ids FROM inv_product WHERE id > ? ORDER BY id LIMIT 1000', [$last])) {
+        while ($products = $this->db->fetchAllAssociative('SELECT id, sku, element_ids, preferred_vendor_id FROM inv_product WHERE id > ? ORDER BY id LIMIT 1000', [$last])) {
             $last = (int) end($products)['id'];
             $ids = [];
             $rows = $this->db->executeQuery(
@@ -40,12 +40,15 @@ final readonly class ImportElementIdsCommand
                 foreach ($products as $product) {
                     $codes = array_values($ids[$product['id']] ?? []);
                     sort($codes, SORT_STRING);
-                    if (!$codes || $codes === json_decode($product['element_ids'] ?? '[]', true, flags: JSON_THROW_ON_ERROR)) {
+                    $default = 1 === count($codes) ? $codes[0] : null;
+                    $previous = json_decode($product['element_ids'] ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+                    if (!$codes || ($codes === $previous && (null === $default || null !== $product['preferred_vendor_id']))) {
                         continue;
                     }
-                    $changes += $db->update('inv_product', ['element_ids' => json_encode($codes, JSON_THROW_ON_ERROR)], [
-                        'id' => $product['id'], 'sku' => $product['sku'],
-                    ]);
+                    $changes += $db->executeStatement(
+                        'UPDATE inv_product SET element_ids = ?, preferred_vendor_id = COALESCE(preferred_vendor_id, ?) WHERE id = ? AND sku = ?',
+                        [json_encode($codes, JSON_THROW_ON_ERROR), $default, $product['id'], $product['sku']]
+                    );
                 }
 
                 return $changes;

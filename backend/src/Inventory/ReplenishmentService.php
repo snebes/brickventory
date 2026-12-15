@@ -77,7 +77,7 @@ final class ReplenishmentService
                 $params[] = $productIds;
                 $types[] = \Doctrine\DBAL\ArrayParameterType::INTEGER;
             }
-            $products = $db->fetchAllAssociative('SELECT p.id, p.name, p.sku, p.price, p.cost, p.is_active, p.min_stock, p.details, p.created_at FROM inv_product p WHERE p.id > ?'.$scope.' ORDER BY p.id LIMIT 500'.$suffix, $params, $types);
+            $products = $db->fetchAllAssociative('SELECT p.id, p.name, p.sku, p.preferred_vendor_id, p.price, p.cost, p.is_active, p.min_stock, p.details, p.created_at FROM inv_product p WHERE p.id > ?'.$scope.' ORDER BY p.id LIMIT 500'.$suffix, $params, $types);
             if (!$products) {
                 return;
             }
