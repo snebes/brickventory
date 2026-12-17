@@ -292,6 +292,22 @@ final class InventoryApiTest extends WebTestCase
         }
     }
 
+    public function testInventorySearchMatchesVendorSkusAndElementIds(): void
+    {
+        [$id] = $this->fixtures();
+        $db = self::getContainer()->get('doctrine')->getConnection();
+        $db->update('inv_product', ['element_ids' => '["4109767","4221514"]'], ['id' => $id]);
+        foreach (['ALPHA', 'BETA'] as $name) {
+            $vendor = $this->call('POST', 'vendors', ['name' => $name], 201)['data']['id'];
+            $this->call('POST', "products/$id/suppliers", ['supplier_id' => $vendor, 'supplier_sku' => "CAT-$name"], 201);
+        }
+
+        foreach (['cat-bet', 'CAT-', '4221514', '41097', 'part-1'] as $search) {
+            self::assertSame([$id], array_column($this->call('GET', "products?search=$search")['data'], 'id'), $search);
+        }
+        self::assertSame([], $this->call('GET', 'products?search=9999999')['data']);
+    }
+
     public function testPurchaseOrderItemLookupSearchesVendorCatalogAndDefaultsRates(): void
     {
         [$p] = $this->fixtures();
@@ -1294,7 +1310,8 @@ final class InventoryApiTest extends WebTestCase
         self::assertSame([10, 3, 0, 2, 3], array_map(static fn ($k) => $bucket[$k], ['quantityOnOrder', 'quantityOnHand', 'quantityAvailable', 'quantityBackOrdered', 'quantityCommitted']));
         self::assertSame($w, $bucket['warehouse_id']);
         $backorder = $this->call('GET', 'dashboard')['data']['backorderedInventory'];
-        self::assertSame(2, $backorder['data'][0]['quantity_needed']);
+        self::assertSame(-2, $backorder['data'][0]['available_quantity']);
+        self::assertSame(0, $backorder['data'][0]['quantity_needed']);
         self::assertSame(10, $backorder['data'][0]['on_order_quantity']);
         $shipment = $this->fulfillOrder($order['id']);
         self::assertSame(-2, $this->call('GET', "products/$p")['data']['stock']);

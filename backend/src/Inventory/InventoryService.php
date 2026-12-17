@@ -13,6 +13,7 @@ use App\Entity\Inventory\ItemReceipt;
 use App\Entity\Inventory\Location;
 use App\Entity\Inventory\Movement;
 use App\Entity\Inventory\Product;
+use App\Entity\Inventory\ProductSupplier;
 use App\Entity\Inventory\SalesChannel;
 use App\Entity\Inventory\Carrier;
 use App\Entity\Inventory\SalesOrder;
@@ -186,12 +187,19 @@ final class InventoryService
         if ('orders' === $resource && isset($filters['sales_channel_id'])) {
             $qb->andWhere('IDENTITY(soHeader.salesChannel) = :salesChannel')->setParameter('salesChannel', (int) $filters['sales_channel_id']);
         }
-        if (!empty($filters['search'])) {
+        if ('' !== ($search = trim($filters['search'] ?? ''))) {
             $fields = match ($class) {
                 Product::class => ['name', 'sku', 'description', 'barcode'], Supplier::class => !empty($filters['vendor_name_only']) ? ['name'] : ['name', 'email', 'code'], Location::class => ['name', 'code'], Warehouse::class, SalesChannel::class, Carrier::class => ['name'], Document::class => 'orders' === $resource ? ['number', 'soHeader.channelOrderNumber', 'soHeader.customerName'] : ['number', 'vendorNumber'], default => [],
             };
             if ($fields) {
-                $qb->andWhere($qb->expr()->orX(...array_map(fn ($field) => 'LOWER('.(str_contains($field, '.') ? $field : ('purchase-orders' === $resource && 'vendorNumber' === $field ? 'poHeader.vendorNumber' : 'r.'.$field)).') LIKE :search', $fields)))->setParameter('search', '%'.strtolower($filters['search']).'%');
+                $matches = $qb->expr()->orX(...array_map(fn ($field) => 'LOWER('.(str_contains($field, '.') ? $field : ('purchase-orders' === $resource && 'vendorNumber' === $field ? 'poHeader.vendorNumber' : 'r.'.$field)).') LIKE :search', $fields));
+                if (Product::class === $class) {
+                    $matches->add('EXISTS (SELECT link.id FROM '.ProductSupplier::class.' link WHERE link.product = r AND LOWER(link.supplierSku) LIKE :search)');
+                    if (ctype_digit($search)) {
+                        $matches->add('r.elementIds LIKE :search');
+                    }
+                }
+                $qb->andWhere($matches)->setParameter('search', '%'.mb_strtolower($search).'%');
             }
         }
         $orderDateField = match ($resource) {
